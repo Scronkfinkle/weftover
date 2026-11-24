@@ -1,0 +1,214 @@
+//! The start screen.
+
+use crate::app::{App, Cmd};
+use crate::theme::{self, palette, strong};
+use eframe::egui::{self, Color32, Frame, Sense, Stroke, Vec2};
+use weftover_core::render::{self, View};
+use weftover_core::structures;
+
+enum Choice {
+    Run(Cmd),
+    Open(std::path::PathBuf),
+    Recover(usize),
+    Discard(usize),
+    Forget(usize),
+}
+
+impl App {
+    pub fn show_home(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let mut choice = None;
+        let p = palette(ui);
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(p.background))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        let width = 620.0_f32.min(ui.available_width() - 40.0);
+                        let side = (ui.available_width() - width) / 2.0;
+                        ui.horizontal_top(|ui| {
+                            ui.add_space(side);
+                            ui.vertical(|ui| {
+                                ui.set_width(width);
+                                ui.add_space((ui.ctx().content_rect().height() * 0.14).max(24.0));
+                                self.banner(ui);
+                                ui.add_space(14.0);
+                                ui.label(strong("Weftover").size(34.0));
+                                ui.label(
+                                    egui::RichText::new("Design your weaving.")
+                                        .size(18.0)
+                                        .color(p.weak),
+                                );
+                                ui.add_space(18.0);
+                                self.home_choices(ui, &mut choice);
+                                ui.add_space(40.0);
+                            });
+                        });
+                    });
+            });
+        match choice {
+            Some(Choice::Run(c)) => self.run(&ctx, c),
+            Some(Choice::Open(path)) => self.open(&path),
+            Some(Choice::Recover(i)) => {
+                let found = self.found[i].clone();
+                self.recover(&found);
+            }
+            Some(Choice::Discard(i)) => self.found.remove(i).discard(),
+            Some(Choice::Forget(i)) => {
+                self.settings.recent.remove(i);
+                self.save_settings();
+            }
+            None => {}
+        }
+    }
+
+    /// A strip of cloth, so the first thing you see is weaving.
+    fn banner(&mut self, ui: &mut egui::Ui) {
+        let size = Vec2::new(ui.available_width(), 120.0);
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let texture = self.gallery.banner.get_or_insert_with(|| {
+            let (ends, picks) = (160, 40);
+            let d = structures::find("ddw-8-checker")
+                .or_else(|| structures::search("deflected").first().copied())
+                .map_or_else(weftover_core::Draft::sample, |s| s.draft(ends, picks));
+            let img = render::drawdown(&d, View::Cloth, false, 0..d.warp.len(), 0..d.weft.len(), 6);
+            let img = egui::ColorImage::from_rgb([img.width, img.height], &img.rgb);
+            ui.ctx()
+                .load_texture("banner", img, egui::TextureOptions::LINEAR)
+        });
+        let have = texture.size_vec2();
+        // Crop rather than stretch.
+        let show = Vec2::new(
+            (rect.width() * 1.5).min(have.x),
+            (rect.height() * 1.5).min(have.y),
+        );
+        let uv = egui::Rect::from_min_size(egui::Pos2::ZERO, show / have);
+        egui::Image::new((texture.id(), size))
+            .uv(uv)
+            .corner_radius(12)
+            .paint_at(ui, rect);
+    }
+
+    fn home_choices(&mut self, ui: &mut egui::Ui, choice: &mut Option<Choice>) {
+        for (i, f) in self.found.iter().enumerate() {
+            let p = palette(ui);
+            Frame::new()
+                .fill(p.accent_soft)
+                .corner_radius(10)
+                .inner_margin(14)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(strong(format!("Unsaved work was found: {}", f.name)));
+                    let ago = f
+                        .saved
+                        .and_then(|t| t.elapsed().ok())
+                        .map(|d| ago(d.as_secs()));
+                    ui.label(match ago {
+                        Some(ago) => {
+                            format!("Weftover closed unexpectedly. This copy is from {ago}.")
+                        }
+                        None => "Weftover closed unexpectedly.".into(),
+                    });
+                    ui.horizontal(|ui| {
+                        if theme::primary(ui, "Recover it").clicked() {
+                            *choice = Some(Choice::Recover(i));
+                        }
+                        if ui.button("Discard").clicked() {
+                            *choice = Some(Choice::Discard(i));
+                        }
+                    });
+                });
+            ui.add_space(8.0);
+        }
+        ui.columns(3, |c| {
+            for (ui, (title, about, cmd)) in c.iter_mut().zip([
+                (
+                    "Start from a weave",
+                    "Browse the weave library",
+                    Cmd::Weaves,
+                ),
+                ("Blank draft", "Choose your own size", Cmd::New),
+                ("Open a file", "Any WIF draft", Cmd::Open),
+            ]) {
+                if card(ui, title, about).clicked() {
+                    *choice = Some(Choice::Run(cmd));
+                }
+            }
+        });
+        if self.settings.recent.is_empty() {
+            return;
+        }
+        ui.add_space(18.0);
+        ui.heading("Recent drafts");
+        for (i, path) in self.settings.recent.iter().enumerate() {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let folder = path
+                .parent()
+                .map(|f| f.display().to_string())
+                .unwrap_or_default();
+            let exists = path.exists();
+            ui.horizontal(|ui| {
+                let text = if exists {
+                    strong(name)
+                } else {
+                    strong(name).weak()
+                };
+                if ui.add_enabled(exists, egui::Link::new(text)).clicked() {
+                    *choice = Some(Choice::Open(path.clone()));
+                }
+                let note = if exists {
+                    folder
+                } else {
+                    format!("{folder} (missing)")
+                };
+                ui.add(egui::Label::new(egui::RichText::new(note).small().weak()).truncate());
+                if !exists && ui.small_button("Forget").clicked() {
+                    *choice = Some(Choice::Forget(i));
+                }
+            });
+        }
+    }
+}
+
+fn card(ui: &mut egui::Ui, title: &str, about: &str) -> egui::Response {
+    let p = palette(ui);
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 84.0), Sense::click());
+    let hot = r.hovered() || r.has_focus();
+    let (fill, line) = if hot {
+        (p.accent_soft, p.accent)
+    } else {
+        (p.panel, p.line)
+    };
+    ui.painter().rect(
+        rect,
+        10.0,
+        fill,
+        Stroke::new(1.0, line),
+        egui::StrokeKind::Inside,
+    );
+    let text = |y: f32, text: &str, font: egui::FontId, color: Color32| {
+        let at = rect.left_top() + Vec2::new(16.0, y);
+        ui.painter()
+            .text(at, egui::Align2::LEFT_TOP, text, font, color);
+    };
+    text(
+        18.0,
+        title,
+        egui::FontId::new(17.0, theme::semibold()),
+        p.ink,
+    );
+    text(44.0, about, egui::FontId::proportional(14.5), p.weak);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn ago(seconds: u64) -> String {
+    let unit = |n: u64, name: &str| format!("{n} {name}{} ago", if n == 1 { "" } else { "s" });
+    match seconds {
+        0..60 => "moments ago".into(),
+        60..3600 => unit(seconds / 60, "minute"),
+        3600..86_400 => unit(seconds / 3600, "hour"),
+        _ => unit(seconds / 86_400, "day"),
+    }
+}

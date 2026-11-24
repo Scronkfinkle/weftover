@@ -1,0 +1,450 @@
+use crate::app::*;
+use crate::canvas::*;
+use crate::dialogs::Dialog;
+use eframe::egui::{self, Key, Modifiers};
+use egui_kittest::{Harness, kittest::Queryable};
+use weftover_core::{Axis, Draft, sequence};
+
+fn test_app() -> App {
+    let mut app = App::new(None, None);
+    app.home = false;
+    app
+}
+
+fn harness() -> Harness<'static, App> {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 860.0))
+        .build_eframe(|cc| {
+            crate::theme::install(&cc.egui_ctx);
+            test_app()
+        });
+    h.run();
+    h
+}
+
+/// Finds a screen position whose status text matches.
+fn find(h: &mut Harness<'_, App>, want: &str) -> egui::Pos2 {
+    for y in (52..840).step_by(5) {
+        for x in (280..1280).step_by(5) {
+            let p = egui::pos2(x as f32, y as f32);
+            h.hover_at(p);
+            h.step();
+            if h.state().canvas.status == want {
+                return p;
+            }
+        }
+    }
+    panic!("nothing on screen says {want}");
+}
+
+fn click(h: &mut Harness<'_, App>, p: egui::Pos2) {
+    h.drag_at(p);
+    h.step();
+    h.drop_at(p);
+    h.run();
+}
+
+#[test]
+fn clicking_the_tieup_toggles_and_undoes() {
+    let mut h = harness();
+    let before = h.state().doc.draft().clone();
+    let p = find(&mut h, "Treadle 3, shaft 8");
+    click(&mut h, p);
+    let bit = |h: &Harness<'_, App>| h.state().doc.draft().tieup[2] >> 7 & 1;
+    assert_ne!(bit(&h), before.tieup[2] >> 7 & 1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert_eq!(*h.state().doc.draft(), before);
+}
+
+#[test]
+fn dragging_the_threading_is_one_undo_step() {
+    let mut h = harness();
+    let before = h.state().doc.draft().clone();
+    let a = find(&mut h, "End 2, shaft 8");
+    let b = find(&mut h, "End 12, shaft 8");
+    h.drag_at(a);
+    h.step();
+    h.hover_at(b);
+    h.step();
+    h.drop_at(b);
+    h.run();
+    let d = h.state().doc.draft();
+    assert!(
+        d.warp[1..12].iter().all(|t| t.set == 128),
+        "gaps in the stroke"
+    );
+    h.state_mut().doc.undo();
+    assert_eq!(*h.state().doc.draft(), before);
+}
+
+#[test]
+fn select_tool_selects_then_delete_removes() {
+    let mut h = harness();
+    h.state_mut().ed.tool = Tool::Select;
+    let a = find(&mut h, "End 2, shaft 8");
+    let b = find(&mut h, "End 5, shaft 8");
+    h.drag_at(a);
+    h.step();
+    h.hover_at(b);
+    h.step();
+    h.drop_at(b);
+    h.run();
+    assert_eq!(h.state().ed.selection, Selection::along(Axis::Warp, 1..5));
+    h.key_press(Key::Delete);
+    h.run();
+    assert_eq!(h.state().doc.draft().warp.len(), 52);
+    assert_eq!(h.state().ed.selection, Selection::default());
+}
+
+fn drag(h: &mut Harness<'_, App>, a: egui::Pos2, b: egui::Pos2) {
+    h.drag_at(a);
+    h.step();
+    h.hover_at(b);
+    h.step();
+    h.drop_at(b);
+    h.run();
+}
+
+fn select_block(h: &mut Harness<'_, App>) {
+    let on = |end, pick, d: &Draft| {
+        let top = if d.warp_up(end, pick) { "warp" } else { "weft" };
+        format!("End {}, pick {}: {top} on top", end + 1, pick + 1)
+    };
+    let a = on(2, 3, h.state().doc.draft());
+    let b = on(7, 8, h.state().doc.draft());
+    let (a, b) = (find(h, &a), find(h, &b));
+    drag(h, a, b);
+    let want = Selection {
+        warp: Some(2..8),
+        weft: Some(3..9),
+    };
+    assert_eq!(h.state().ed.selection, want);
+}
+
+#[test]
+fn dragging_the_cloth_selects_a_block_and_buttons_repeat_it() {
+    let mut h = harness();
+    let before = h.state().doc.draft().clone();
+    select_block(&mut h);
+    assert_eq!(*h.state().doc.draft(), before, "selecting must not edit");
+    h.get_by_label("Repeat both").click();
+    h.run();
+    let d = h.state().doc.draft();
+    assert_eq!((d.warp.len(), d.weft.len()), (56, 56));
+    assert!((6..56).all(|i| d.warp[i] == d.warp[i - 6]));
+    assert!((6..56).all(|i| d.weft[i] == d.weft[i - 6]));
+    assert_eq!(d.warp[2..8], before.warp[2..8]);
+    h.state_mut().doc.undo();
+    assert_eq!(*h.state().doc.draft(), before);
+    h.get_by_label("Add across").click();
+    h.run();
+    assert_eq!(h.state().doc.draft().warp.len(), 62);
+}
+
+#[test]
+fn pulling_a_handle_repeats_and_is_one_undo_step() {
+    let mut h = harness();
+    let before = h.state().doc.draft().clone();
+    select_block(&mut h);
+    // Row-major search meets the left handle first.
+    let edge = find(&mut h, "Drag to repeat across, or double-click to fill");
+    let cell = h.state().ed.cell;
+    let far = egui::pos2(edge.x - cell * 11.0, edge.y);
+    drag(&mut h, edge, far);
+    let d = h.state().doc.draft().clone();
+    assert_eq!(d.warp[8..14], before.warp[2..8]);
+    assert_eq!(d.weft, before.weft);
+    h.state_mut().doc.undo();
+    assert_eq!(*h.state().doc.draft(), before);
+}
+
+#[test]
+fn rulers_select_and_shift_extends() {
+    let mut h = harness();
+    let a = find(&mut h, "End 3: drag to select ends");
+    let b = find(&mut h, "End 10: drag to select ends");
+    click(&mut h, a);
+    assert_eq!(h.state().ed.selection, Selection::along(Axis::Warp, 2..3));
+    h.event(egui::Event::ModifiersChanged(Modifiers::SHIFT));
+    h.event_modifiers(egui::Event::PointerMoved(b), Modifiers::SHIFT);
+    for pressed in [true, false] {
+        let event = egui::Event::PointerButton {
+            pos: b,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::SHIFT,
+        };
+        h.event_modifiers(event, Modifiers::SHIFT);
+        h.step();
+    }
+    assert_eq!(h.state().ed.selection, Selection::along(Axis::Warp, 2..10));
+}
+
+#[test]
+fn deleting_a_block_explains_instead_of_guessing() {
+    let mut h = harness();
+    let before = h.state().doc.draft().clone();
+    select_block(&mut h);
+    h.key_press(Key::Delete);
+    h.run();
+    assert_eq!(*h.state().doc.draft(), before);
+    assert!(h.state().toast.as_ref().is_some_and(|t| t.error));
+}
+
+#[test]
+fn large_draft_sequence_select_repeat_and_navigation() {
+    let mut h = harness();
+    h.state_mut().load(Draft::new(8, 10, 500, 300), None);
+    h.state_mut().sequence = "3x(1-8, 7-2)".into();
+    h.run();
+    h.get_by_label("Fill").click_accesskit();
+    h.run();
+    let d = h.state().doc.draft();
+    assert_eq!(d.warp.len(), 500);
+    assert_eq!(sequence::period(&d.warp[..42]), Some(14));
+    // Zooming in keeps the middle of the view in the middle.
+    h.state_mut().canvas.scroll_to_test(200.0, 120.0);
+    h.run();
+    let mid = |h: &Harness<'_, App>| {
+        let (e, p) = h.state().canvas.visible_test();
+        ((e.start + e.end) / 2, (p.start + p.end) / 2)
+    };
+    let before = mid(&h);
+    h.state_mut().ed.cell = 26.0;
+    h.run();
+    let after = mid(&h);
+    assert!(
+        before.0.abs_diff(after.0) < 6 && before.1.abs_diff(after.1) < 6,
+        "{before:?} {after:?}"
+    );
+    // Selecting part of it and zooming there shows it.
+    h.state_mut().ed.selection = Selection {
+        warp: Some(300..340),
+        weft: Some(200..220),
+    };
+    h.run();
+    h.get_by_label("Zoom to it").click();
+    h.run();
+    let (e, p) = h.state().canvas.visible_test();
+    assert!(
+        e.start <= 300 && e.end >= 339 && p.start <= 200 && p.end >= 220,
+        "{e:?} {p:?}"
+    );
+}
+
+#[test]
+fn paste_replaces_selection_including_everything() {
+    let mut app = test_app();
+    app.ed.selection = Selection::along(Axis::Warp, 0..56);
+    app.paste("weftover warp\n1 1\n2 1\n");
+    assert_eq!(
+        app.doc
+            .draft()
+            .warp
+            .iter()
+            .map(|t| t.set)
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(app.ed.selection.warp, Some(0..2));
+}
+
+#[test]
+fn buttons_work_and_new_asks_before_discarding() {
+    let mut h = harness();
+    h.get_by_label("Plain").click_accesskit();
+    h.run();
+    assert_eq!(h.state().doc.draft().tieup[0], 0b01010101);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::N);
+    h.run();
+    assert!(matches!(h.state().dialog, Some(Dialog::Unsaved(_))));
+    h.get_by_label("Don't save").click();
+    h.run();
+    h.get_by_label("Create").click();
+    h.run();
+    assert_eq!(h.state().doc.draft().warp.len(), 200);
+    assert!(!h.state().doc.is_dirty());
+}
+
+#[test]
+fn extreme_drafts_render() {
+    for (s, t, e, p) in [(64, 64, 10_000, 10_000), (1, 1, 1, 1)] {
+        let mut h = harness();
+        h.state_mut().load(Draft::new(s, t, e, p), None);
+        for cell in [MIN_CELL, 13.0, MAX_CELL] {
+            h.state_mut().ed.cell = cell;
+            h.run();
+        }
+    }
+}
+
+#[test]
+fn a_weave_can_be_applied_and_undone_from_its_toast() {
+    let mut h = harness();
+    let before = h.state().doc.draft().clone();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::L);
+    h.run();
+    assert!(h.state().gallery.open);
+    h.get_by_label("Use in this draft").click();
+    h.run();
+    assert!(!h.state().gallery.open);
+    let d = h.state().doc.draft();
+    assert_eq!(
+        (d.warp.len(), d.weft.len()),
+        (before.warp.len(), before.weft.len())
+    );
+    assert_ne!(*d, before);
+    // The toolbar has one too; the toast is drawn last.
+    h.get_all_by_label("Undo").last().unwrap().click();
+    h.run();
+    assert_eq!(*h.state().doc.draft(), before);
+}
+
+#[test]
+fn home_starts_a_draft_from_a_weave() {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 860.0))
+        .build_eframe(|cc| {
+            crate::theme::install(&cc.egui_ctx);
+            App::new(None, None)
+        });
+    h.run();
+    h.get_by_label("Start from a weave").click();
+    h.run();
+    h.get_by_label("Start a draft").click();
+    h.run();
+    assert!(!h.state().home && !h.state().gallery.open && !h.state().doc.is_dirty());
+}
+
+#[test]
+fn crash_recovery_brings_work_back_as_unsaved() {
+    let dir = std::env::temp_dir().join(format!("weftover-app-{}", std::process::id()));
+    let recovery = dir.join("recovery");
+    std::fs::create_dir_all(&recovery).unwrap();
+    let mut d = Draft::sample();
+    d.title = "Nearly lost".into();
+    let text = format!(
+        "; recovered: scarf.wif\r\n{}",
+        weftover_core::wif::write(&d)
+    );
+    std::fs::write(recovery.join("1-1.wif"), text).unwrap();
+    std::fs::write(recovery.join("1-1.lock"), "").unwrap();
+    let mut app = App::new(None, Some(dir.clone()));
+    let found = app.found[0].clone();
+    app.recover(&found);
+    assert_eq!(app.doc.draft().title, "Nearly lost");
+    assert!(app.doc.is_dirty() && !app.home);
+    assert_eq!(app.name(), "scarf.wif");
+    assert!(!recovery.join("1-1.wif").exists());
+    assert_eq!(
+        std::fs::read_dir(&recovery).unwrap().count(),
+        2,
+        "its own copy and lock"
+    );
+    drop(app);
+    assert_eq!(std::fs::read_dir(&recovery).unwrap().count(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn every_tab_and_theme_draws() {
+    let mut h = harness();
+    for dark in [false, true] {
+        h.state_mut().settings.dark = dark;
+        for tab in [Tab::Threads, Tab::Color, Tab::Cloth] {
+            h.state_mut().tab = tab;
+            h.run();
+        }
+    }
+}
+
+#[test]
+fn a_weave_can_go_in_the_selection_only() {
+    let mut h = harness();
+    let before = h.state().doc.draft().clone();
+    h.state_mut().ed.selection = Selection {
+        warp: Some(16..40),
+        weft: Some(16..40),
+    };
+    h.run();
+    h.get_by_label("Weave…").click();
+    h.run();
+    h.get_by_label("Use in the selection").click();
+    h.run();
+    assert!(!h.state().gallery.open);
+    let d = h.state().doc.draft().clone();
+    for e in 0..56 {
+        for p in 0..56 {
+            if !((16..40).contains(&e) && (16..40).contains(&p)) {
+                assert_eq!(d.warp_up(e, p), before.warp_up(e, p));
+            }
+        }
+    }
+    assert!((16..39).all(|e| d.warp_up(e, 20) != d.warp_up(e + 1, 20)));
+    h.state_mut().doc.undo();
+    assert_eq!(*h.state().doc.draft(), before);
+}
+
+#[test]
+fn a_selection_can_be_kept_and_placed_again() {
+    let dir = std::env::temp_dir().join(format!("weftover-ui-{}", std::process::id()));
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 860.0))
+        .build_eframe(|cc| {
+            crate::theme::install(&cc.egui_ctx);
+            let mut app = App::new(None, Some(dir.clone()));
+            app.home = false;
+            app
+        });
+    h.run();
+    h.state_mut().ed.selection = Selection {
+        warp: Some(0..8),
+        weft: Some(0..8),
+    };
+    h.run();
+    h.get_by_label("Keep…").click();
+    h.run();
+    h.state_mut().blocks.name = "Star".into();
+    h.run();
+    h.get_by_label("Save").click();
+    h.run();
+    assert_eq!(h.state().blocks.list.len(), 1);
+    h.state_mut().ed.selection = Selection {
+        warp: Some(11..30),
+        weft: Some(3..20),
+    };
+    h.run();
+    h.get_by_label("Fill selection").click();
+    h.run();
+    let (d, b) = (h.state().doc.draft(), &h.state().blocks.list[0].draft);
+    for e in 11..30 {
+        for p in 3..20 {
+            assert_eq!(d.warp_up(e, p), b.warp_up((e - 11) % 8, (p - 3) % 8));
+        }
+    }
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_3d_view_opens_and_closes() {
+    let mut h = harness();
+    h.key_press(Key::Num4);
+    h.run_steps(3);
+    assert!(h.state().cloth.is_some());
+    for label in [
+        "Whole cloth",
+        "Hang",
+        "Drape",
+        "Close up",
+        "Turn over",
+        "Flat",
+    ] {
+        h.get_by_label(label).click();
+        h.run_steps(3);
+    }
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().cloth.is_none());
+}

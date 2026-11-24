@@ -156,6 +156,10 @@ impl App {
                     if matches!(c, Cmd::ExportPng | Cmd::Home) {
                         ui.separator();
                     }
+                    // A page cannot close itself, and has one kind of save.
+                    if cfg!(target_arch = "wasm32") && matches!(c, Cmd::Quit | Cmd::SaveAs) {
+                        continue;
+                    }
                     if item(ui, true, text, keys) {
                         *chosen = Some(c);
                     }

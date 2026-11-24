@@ -1,13 +1,15 @@
 //! Settings and crash recovery, kept in the user's data folder.
 
-use crate::files::save_atomic;
+use crate::disk;
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(not(target_arch = "wasm32"))]
 const OLD_NAME: &str = "thread-think";
 const MAX_RECENT: usize = 8;
-const AUTOSAVE_SECONDS: u64 = 15;
+const AUTOSAVE_SECONDS: u64 = if cfg!(target_arch = "wasm32") { 3 } else { 15 };
 
 #[derive(Default, Clone, PartialEq, Eq, Debug)]
 pub struct Settings {
@@ -18,9 +20,8 @@ pub struct Settings {
 impl Settings {
     pub fn load(dir: &Path) -> Self {
         let mut s = Self::default();
-        for line in fs::read_to_string(dir.join("settings"))
-            .unwrap_or_default()
-            .lines()
+        for line in
+            String::from_utf8_lossy(&disk::read(&dir.join("settings")).unwrap_or_default()).lines()
         {
             match line.split_once('=') {
                 Some(("dark", v)) => s.dark = v == "true",
@@ -42,23 +43,30 @@ impl Settings {
         {
             text += &format!("recent={p}\n");
         }
-        let _ = fs::create_dir_all(dir);
-        let _ = save_atomic(&dir.join("settings"), text.as_bytes());
+        let _ = disk::write(&dir.join("settings"), text.as_bytes());
     }
 
     pub fn opened(&mut self, path: &Path) {
-        let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-        self.recent.retain(|p| *p != path);
-        self.recent.insert(0, path);
+        #[cfg(not(target_arch = "wasm32"))]
+        let path = &fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        self.recent.retain(|p| p != path);
+        self.recent.insert(0, path.to_owned());
         self.recent.truncate(MAX_RECENT);
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn data_dir() -> Option<PathBuf> {
+    Some("weftover".into())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn data_dir() -> Option<PathBuf> {
     let base = dirs::data_dir()?;
     Some(carry_over(&base.join(OLD_NAME), base.join("weftover")))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The program used to be called Thread Think. Its settings, blocks and
 /// recovery copies move across once, unless an old copy is still running.
 fn carry_over(old: &Path, new: PathBuf) -> PathBuf {
@@ -93,12 +101,12 @@ pub struct Found {
 
 impl Found {
     pub fn read(&self) -> std::io::Result<Vec<u8>> {
-        fs::read(&self.draft)
+        disk::read(&self.draft)
     }
 
     pub fn discard(&self) {
-        let _ = fs::remove_file(&self.draft);
-        let _ = fs::remove_file(&self.lock);
+        let _ = disk::remove(&self.draft);
+        let _ = disk::remove(&self.lock);
     }
 }
 
@@ -107,6 +115,7 @@ impl Found {
 pub struct Recovery {
     draft: PathBuf,
     lock_path: PathBuf,
+    #[cfg(not(target_arch = "wasm32"))]
     _lock: File,
     revision: Option<u64>,
     last: Instant,
@@ -115,18 +124,25 @@ pub struct Recovery {
 impl Recovery {
     pub fn start(dir: &Path) -> Option<Self> {
         let dir = dir.join("recovery");
+        #[cfg(not(target_arch = "wasm32"))]
         fs::create_dir_all(&dir).ok()?;
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()?
             .as_nanos();
+        #[cfg(not(target_arch = "wasm32"))]
         let base = format!("{stamp}-{}", std::process::id());
+        #[cfg(target_arch = "wasm32")]
+        let base = stamp.to_string();
         let lock_path = dir.join(format!("{base}.lock"));
+        #[cfg(not(target_arch = "wasm32"))]
         let lock = File::create_new(&lock_path).ok()?;
+        #[cfg(not(target_arch = "wasm32"))]
         lock.try_lock().ok()?;
         Some(Self {
             draft: dir.join(format!("{base}.wif")),
             lock_path,
+            #[cfg(not(target_arch = "wasm32"))]
             _lock: lock,
             revision: None,
             last: Instant::now(),
@@ -145,7 +161,7 @@ impl Recovery {
         self.last = Instant::now();
         // A leading comment, which the reader skips.
         let text = format!("; recovered: {}\r\n{wif}", name.replace(['\r', '\n'], " "));
-        save_atomic(&self.draft, text.as_bytes())?;
+        disk::write(&self.draft, text.as_bytes())?;
         self.revision = Some(revision);
         Ok(())
     }
@@ -153,34 +169,16 @@ impl Recovery {
     /// Called when there is nothing unsaved.
     pub fn clear(&mut self) {
         if self.revision.take().is_some() {
-            let _ = fs::remove_file(&self.draft);
+            let _ = disk::remove(&self.draft);
         }
     }
 
     pub fn find(dir: &Path) -> Vec<Found> {
         let mut out = Vec::new();
-        for entry in fs::read_dir(dir.join("recovery"))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let lock = entry.path();
-            if lock.extension().is_none_or(|e| e != "lock") {
-                continue;
-            }
-            let Ok(file) = File::open(&lock) else {
-                continue;
-            };
-            if matches!(
-                file.try_lock(),
-                Err(TryLockError::WouldBlock | TryLockError::Error(_))
-            ) {
-                continue;
-            }
-            drop(file);
-            let draft = lock.with_extension("wif");
-            let Ok(text) = fs::read(&draft) else {
-                let _ = fs::remove_file(&lock);
+        for draft in abandoned(&dir.join("recovery")) {
+            let lock = draft.with_extension("lock");
+            let Ok(text) = disk::read(&draft) else {
+                let _ = disk::remove(&lock);
                 continue;
             };
             let first = String::from_utf8_lossy(text.split(|b| *b == b'\n').next().unwrap_or(&[]))
@@ -190,7 +188,10 @@ impl Recovery {
                 .strip_prefix("; recovered: ")
                 .unwrap_or("Untitled")
                 .to_owned();
+            #[cfg(not(target_arch = "wasm32"))]
             let saved = fs::metadata(&draft).and_then(|m| m.modified()).ok();
+            #[cfg(target_arch = "wasm32")]
+            let saved = None;
             out.push(Found {
                 draft,
                 lock,
@@ -208,9 +209,37 @@ impl Drop for Recovery {
         // A panic unwinds through here too, and must not destroy the copy.
         if !std::thread::panicking() {
             self.clear();
-            let _ = fs::remove_file(&self.lock_path);
+            let _ = disk::remove(&self.lock_path);
         }
     }
+}
+
+/// Copies whose session has ended.
+#[cfg(not(target_arch = "wasm32"))]
+fn abandoned(dir: &Path) -> Vec<PathBuf> {
+    disk::list(dir)
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "lock"))
+        .filter(|lock| {
+            let file = File::open(lock);
+            file.is_ok_and(|f| {
+                !matches!(
+                    f.try_lock(),
+                    Err(TryLockError::WouldBlock | TryLockError::Error(_))
+                )
+            })
+        })
+        .map(|lock| lock.with_extension("wif"))
+        .collect()
+}
+
+/// A browser cannot say whether another tab is still open, so all are offered.
+#[cfg(target_arch = "wasm32")]
+fn abandoned(dir: &Path) -> Vec<PathBuf> {
+    disk::list(dir)
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "wif"))
+        .collect()
 }
 
 #[cfg(test)]

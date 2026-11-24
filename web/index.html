@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Design your weaving. A free draft editor that runs on your own computer.">
+<title>Weftover</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #f0ede6; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #loading {
+    position: absolute; inset: 0; display: grid; place-items: center;
+    padding: 2rem; text-align: center;
+    font: 18px/1.5 system-ui, sans-serif; color: #282725; background: #f0ede6;
+  }
+</style>
+</head>
+<body>
+<canvas id="weftover"></canvas>
+<div id="loading">Loading Weftover…</div>
+<noscript>Weftover needs JavaScript to run in a browser.</noscript>
+<script type="module">
+  import init from "./weftover.js";
+  init().catch((e) => {
+    // The runner throws to unwind once it has started.
+    if (!String(e).includes("exceptions for control flow")) {
+      document.getElementById("loading").textContent =
+        "Weftover could not start: " + e;
+      console.error(e);
+    }
+  });
+</script>
+</body>
+</html>

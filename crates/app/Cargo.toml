@@ -6,10 +6,23 @@ publish.workspace = true
 
 [dependencies]
 weftover-core = { path = "../core" }
-eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "accesskit"] }
-rfd = "0.18"
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow"] }
 png = "0.18"
+web-time = "1.1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+eframe = { version = "0.37", default-features = false, features = ["x11", "wayland", "accesskit"] }
+rfd = "0.18"
 dirs = "7"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "BeforeUnloadEvent", "Blob", "Document", "Element", "File", "FileList",
+    "HtmlAnchorElement", "HtmlCanvasElement", "HtmlInputElement", "Storage", "Url", "Window",
+] }
 
 [dev-dependencies]
 egui_kittest = { version = "0.37", features = ["eframe"] }

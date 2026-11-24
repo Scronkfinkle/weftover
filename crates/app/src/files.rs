@@ -1,10 +1,10 @@
-use std::fs;
-use std::io::Write;
-use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
+use std::{fs, io::Write, path::Path};
 use weftover_core::render::Image;
 
 /// Writes beside the target and renames over it, so a crash or full disk
 /// cannot destroy the previous version.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let mut name = path

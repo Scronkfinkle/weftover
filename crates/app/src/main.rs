@@ -6,6 +6,7 @@ mod canvas;
 mod clipboard;
 mod cloth3d;
 mod dialogs;
+mod disk;
 mod files;
 mod gallery;
 mod home;
@@ -17,9 +18,25 @@ mod store;
 #[cfg(test)]
 mod tests;
 mod theme;
+#[cfg(target_arch = "wasm32")]
+mod web;
 
+#[cfg(not(target_arch = "wasm32"))]
 use eframe::egui;
 
+fn build(cc: &eframe::CreationContext<'_>, path: Option<std::path::PathBuf>) -> app::App {
+    theme::install(&cc.egui_ctx);
+    let app = app::App::new(path, store::data_dir());
+    app.apply_theme(&cc.egui_ctx);
+    app
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    web::start();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     let path = std::env::args_os().nth(1).map(Into::into);
     let options = eframe::NativeOptions {
@@ -32,11 +49,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Weftover",
         options,
-        Box::new(|cc| {
-            theme::install(&cc.egui_ctx);
-            let app = app::App::new(path, store::data_dir());
-            app.apply_theme(&cc.egui_ctx);
-            Ok(Box::new(app))
-        }),
+        Box::new(|cc| Ok(Box::new(build(cc, path)))),
     )
 }

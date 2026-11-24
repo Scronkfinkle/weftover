@@ -108,7 +108,7 @@ impl App {
                         Some(ago) => {
                             format!("Weftover closed unexpectedly. This copy is from {ago}.")
                         }
-                        None => "Weftover closed unexpectedly.".into(),
+                        None => "It may also be open in another window or tab.".into(),
                     });
                     ui.horizontal(|ui| {
                         if theme::primary(ui, "Recover it").clicked() {
@@ -147,7 +147,7 @@ impl App {
                 .parent()
                 .map(|f| f.display().to_string())
                 .unwrap_or_default();
-            let exists = path.exists();
+            let exists = crate::disk::exists(path);
             ui.horizontal(|ui| {
                 let text = if exists {
                     strong(name)

@@ -2,11 +2,10 @@
 //! any draft. Each is an ordinary WIF file, so other programs can read it too.
 
 use crate::app::App;
-use crate::files::save_atomic;
+use crate::disk;
 use crate::theme::{heading, palette, primary, strong};
 use eframe::egui::{self, Button, Frame, TextEdit, TextureHandle, Vec2};
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use weftover_core::draft::{bits, low_bits};
 use weftover_core::render::{self, View};
@@ -50,7 +49,7 @@ impl Block {
     }
 
     fn write(&self) -> Result<(), String> {
-        save_atomic(&self.path, wif::write(&self.draft).as_bytes())
+        disk::write(&self.path, wif::write(&self.draft).as_bytes())
     }
 }
 
@@ -70,14 +69,13 @@ impl Blocks {
         let dir = dir.map(|d| d.join("blocks"));
         let mut list: Vec<Block> = dir
             .iter()
-            .flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten())
-            .filter_map(|entry| {
-                let path = entry.path();
+            .flat_map(|d| disk::list(d))
+            .filter_map(|path| {
                 let name = path.file_name()?.to_str()?.to_owned();
                 let kind = Kind::ALL
                     .into_iter()
                     .find(|k| name.ends_with(&format!(".{}.wif", k.tag())))?;
-                let draft = wif::read(&fs::read(&path).ok()?).ok()?.draft;
+                let draft = wif::read(&disk::read(&path).ok()?).ok()?.draft;
                 Some(Block { kind, draft, path })
             })
             .collect();
@@ -95,13 +93,12 @@ impl Blocks {
             .dir
             .as_ref()
             .ok_or("There is nowhere to keep blocks.")?;
-        fs::create_dir_all(dir).map_err(|e| format!("Could not save the block: {e}"))?;
         draft.title = name.to_owned();
         draft.notes.clear();
         draft.extras.clear();
         let path = (1..)
             .map(|n| dir.join(format!("block-{n}.{}.wif", kind.tag())))
-            .find(|p| !p.exists())
+            .find(|p| !disk::exists(p))
             .expect("there is always another number");
         let block = Block { kind, draft, path };
         block.write()?;
@@ -111,7 +108,7 @@ impl Blocks {
     }
 
     fn delete(&mut self, at: usize) -> Result<(), String> {
-        fs::remove_file(&self.list[at].path)
+        disk::remove(&self.list[at].path)
             .map_err(|e| format!("Could not delete the block: {e}"))?;
         self.pictures.remove(&self.list[at].path);
         self.deleted = Some(self.list.remove(at));
@@ -370,7 +367,7 @@ mod tests {
         assert_eq!(Blocks::load(Some(&dir)).list.len(), 1);
         b.restore().unwrap();
         assert_eq!(Blocks::load(Some(&dir)).list.len(), 2);
-        fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

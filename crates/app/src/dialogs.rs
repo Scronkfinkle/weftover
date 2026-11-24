@@ -3,7 +3,7 @@
 use crate::app::{App, Leave};
 use crate::theme::{self, palette, primary, strong};
 use eframe::egui::{self, Align2, DragValue, Frame, Key, Margin, Stroke};
-use std::time::Instant;
+use web_time::Instant;
 use weftover_core::draft::{LOOM_SHAFTS, MAX_SHAFTS, MAX_THREADS};
 use weftover_core::{Axis, Draft, ops};
 

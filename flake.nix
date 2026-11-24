@@ -20,9 +20,59 @@
         libxrandr
         libxcb
       ]);
+      # The browser version needs exactly the wasm-bindgen that Cargo.lock has.
+      wasmBindgen = pkgs: pkgs.buildWasmBindgenCli rec {
+        src = pkgs.fetchCrate {
+          pname = "wasm-bindgen-cli";
+          version = "0.2.130";
+          hash = "sha256-9Og1O/6/VC3sc5hBjoIWBErmLW2UHGMsTQO+6+m/dng=";
+        };
+        cargoDeps = pkgs.rustPlatform.fetchCargoVendor {
+          inherit src;
+          inherit (src) pname version;
+          hash = "sha256-j81sUf1m5yXU4FJfGj7GV+hdqVCV8mRmNb0QIsMCjqw=";
+        };
+      };
     in
     {
       packages = eachSystem (pkgs: {
+        # A folder of static files for any web host.
+        web = pkgs.rustPlatform.buildRustPackage {
+          pname = "weftover-web";
+          version = (lib.importTOML ./Cargo.toml).workspace.package.version;
+          src = lib.fileset.toSource {
+            root = ./.;
+            fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ./web ];
+          };
+          cargoLock.lockFile = ./Cargo.lock;
+          nativeBuildInputs = [ pkgs.lld pkgs.binaryen (wasmBindgen pkgs) ];
+          env.CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER = "wasm-ld";
+          buildPhase = ''
+            runHook preBuild
+            cargo build --release --offline -p weftover --target wasm32-unknown-unknown
+            runHook postBuild
+          '';
+          doCheck = false;
+          installPhase = ''
+            runHook preInstall
+            mkdir -p $out
+            wasm-bindgen --target web --no-typescript --out-dir $out \
+              target/wasm32-unknown-unknown/release/weftover.wasm
+            wasm-opt -O2 --mvp-features --enable-bulk-memory --enable-bulk-memory-opt --enable-mutable-globals --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue --enable-call-indirect-overlong $out/weftover_bg.wasm -o opt.wasm
+            mv opt.wasm $out/weftover_bg.wasm
+            # Names change with the contents, so browsers can cache them forever.
+            hash=$(cat $out/weftover.js $out/weftover_bg.wasm | sha256sum | cut -c1-12)
+            mv $out/weftover_bg.wasm $out/weftover-$hash.wasm
+            substitute $out/weftover.js $out/weftover-$hash.js \
+              --replace-fail weftover_bg.wasm weftover-$hash.wasm
+            rm $out/weftover.js
+            substitute web/index.html $out/index.html \
+              --replace-fail ./weftover.js ./weftover-$hash.js
+            cp crates/app/assets/SourceSans3-LICENSE.md $out/
+            runHook postInstall
+          '';
+          dontFixup = true;
+        };
         default = pkgs.rustPlatform.buildRustPackage {
           pname = "weftover";
           version = (lib.importTOML ./Cargo.toml).workspace.package.version;

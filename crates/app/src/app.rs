@@ -8,7 +8,8 @@ use crate::{clipboard, files};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 use weftover_core::render::{self, View};
 use weftover_core::structures::Structure;
 use weftover_core::{Axis, Document, Draft, Thread, ops, wif};
@@ -22,9 +23,12 @@ const TOAST: Duration = Duration::from_secs(5);
 pub enum Leave {
     New,
     Open,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     OpenPath(PathBuf),
     Weave(&'static str),
     Draft(Box<Draft>),
+    #[cfg(target_arch = "wasm32")]
+    Bytes(String, Vec<u8>),
     Home,
     Quit,
 }
@@ -99,6 +103,8 @@ pub struct App {
     data: Option<PathBuf>,
     recovery: Option<Recovery>,
     closing: bool,
+    #[cfg(target_arch = "wasm32")]
+    inbox: crate::web::Inbox,
     title: String,
 }
 
@@ -149,6 +155,8 @@ impl App {
             data,
             recovery,
             closing: false,
+            #[cfg(target_arch = "wasm32")]
+            inbox: Default::default(),
             title: String::new(),
         };
         if let Some(path) = path {
@@ -203,17 +211,32 @@ impl App {
     }
 
     pub fn open(&mut self, path: &Path) {
-        let import = std::fs::read(path)
-            .map_err(|e| e.to_string())
-            .and_then(|b| wif::read(&b));
-        match import {
+        match crate::disk::read(path) {
             Err(e) => self.error(format!("Could not open {}: {e}", path.display())),
-            Ok(i) if i.warnings.is_empty() => self.load(i.draft, Some(path.to_owned())),
+            Ok(bytes) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                self.open_bytes(&name, &bytes, Some(path));
+            }
+        }
+    }
+
+    /// `path` is where it can be saved again, if anywhere.
+    fn open_bytes(&mut self, name: &str, bytes: &[u8], path: Option<&Path>) {
+        match wif::read(bytes) {
+            Err(e) => self.error(format!("Could not open {name}: {e}")),
+            Ok(i) if i.warnings.is_empty() => {
+                self.load(i.draft, path.map(Path::to_owned));
+                if path.is_none() {
+                    self.suggested = Some(name.to_owned());
+                }
+            }
             Ok(i) => {
                 // Something was not understood, so never silently overwrite the original.
                 self.load(i.draft, None);
-                self.remember(path);
-                self.suggested = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                if let Some(p) = path {
+                    self.remember(p);
+                }
+                self.suggested = Some(name.to_owned());
                 let mut notes = i.warnings;
                 notes
                     .push("Saving will ask for a file name, so the original is left alone.".into());
@@ -255,7 +278,25 @@ impl App {
             .is_ok()
     }
 
+    /// Returns whether the draft was handed to the browser.
+    #[cfg(target_arch = "wasm32")]
+    pub fn save(&mut self, _ask: bool) -> bool {
+        let name = self.name();
+        match crate::web::download(&name, wif::write(self.doc.draft()).as_bytes()) {
+            Ok(()) => {
+                self.doc.mark_saved();
+                self.say(format!("Downloaded {name}"), false, false);
+                true
+            }
+            Err(e) => {
+                self.error(e);
+                false
+            }
+        }
+    }
+
     /// Returns whether the draft was saved.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save(&mut self, ask: bool) -> bool {
         let path = match &self.path {
             Some(p) if !ask => p.clone(),
@@ -320,17 +361,26 @@ impl App {
 
     fn export_png(&mut self) {
         let name = self.file_stem() + ".png";
-        let dialog = rfd::FileDialog::new()
-            .add_filter("PNG image", &["png"])
-            .set_file_name(name);
-        let Some(path) = dialog.save_file() else {
-            return;
-        };
         let d = self.doc.draft();
         let (ends, picks) = (d.warp.len(), d.weft.len());
         let cell = (MAX_PNG_SIDE / ends.max(picks)).clamp(1, PNG_CELL);
-        let img = render::drawdown(d, self.ed.view, self.ed.back, 0..ends, 0..picks, cell);
-        match files::encode_png(&img).and_then(|b| files::save_atomic(&path, &b)) {
+        let draw = || {
+            let img = render::drawdown(d, self.ed.view, self.ed.back, 0..ends, 0..picks, cell);
+            files::encode_png(&img)
+        };
+        #[cfg(target_arch = "wasm32")]
+        let result = draw().and_then(|b| crate::web::download(&name, &b));
+        #[cfg(not(target_arch = "wasm32"))]
+        let result = {
+            let dialog = rfd::FileDialog::new()
+                .add_filter("PNG image", &["png"])
+                .set_file_name(name);
+            let Some(path) = dialog.save_file() else {
+                return;
+            };
+            draw().and_then(|b| files::save_atomic(&path, &b))
+        };
+        match result {
             Ok(()) => self.say("Image exported", false, false),
             Err(e) => self.error(e),
         }
@@ -347,6 +397,9 @@ impl App {
     pub fn go(&mut self, ctx: &egui::Context, to: Leave) {
         match to {
             Leave::New => self.dialog = Some(Dialog::New(Size::default())),
+            #[cfg(target_arch = "wasm32")]
+            Leave::Open => crate::web::pick(self.inbox.clone(), ctx.clone()),
+            #[cfg(not(target_arch = "wasm32"))]
             Leave::Open => {
                 let mut dialog = rfd::FileDialog::new()
                     .add_filter("Weaving draft (WIF)", &["wif", "WIF"])
@@ -359,6 +412,8 @@ impl App {
                 }
             }
             Leave::OpenPath(p) => self.open(&p),
+            #[cfg(target_arch = "wasm32")]
+            Leave::Bytes(name, bytes) => self.open_bytes(&name, &bytes, None),
             Leave::Weave(id) => {
                 if let Some(s) = weftover_core::structures::find(id) {
                     let (ends, picks) = crate::gallery::new_size(s);
@@ -388,6 +443,8 @@ impl App {
     pub fn run(&mut self, ctx: &egui::Context, cmd: Cmd) {
         match cmd {
             Cmd::New => self.leave(ctx, Leave::New),
+            // A browser asks after the file is chosen instead.
+            Cmd::Open if cfg!(target_arch = "wasm32") => self.go(ctx, Leave::Open),
             Cmd::Open => self.leave(ctx, Leave::Open),
             Cmd::Save => drop(self.save(false)),
             Cmd::SaveAs => drop(self.save(true)),
@@ -653,15 +710,34 @@ impl App {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn take_dropped(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
+        if let (Some(p), None) = (dropped, &self.dialog) {
+            self.leave(ctx, Leave::OpenPath(p));
+        }
+    }
+
     pub fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if ctx.input(|i| i.viewport().close_requested()) && !self.closing && self.doc.is_dirty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.dialog = Some(Dialog::Unsaved(Leave::Quit));
         }
-        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
-        if let (Some(p), None) = (dropped, &self.dialog) {
-            self.leave(&ctx, Leave::OpenPath(p));
+        #[cfg(target_arch = "wasm32")]
+        if let Some(f) = ctx.input(|i| i.raw.dropped_files.first()?.web_file().cloned()) {
+            crate::web::receive(f, self.inbox.clone(), ctx.clone());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.take_dropped(&ctx);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let arrived = self.inbox.borrow_mut().pop();
+            if let Some((name, bytes)) = arrived {
+                self.leave(&ctx, Leave::Bytes(name, bytes));
+            }
+            let dirty = self.doc.is_dirty();
+            crate::web::DIRTY.store(dirty, std::sync::atomic::Ordering::Relaxed);
         }
         self.shortcuts(&ctx);
         if self.cloth.is_some() {
@@ -688,6 +764,9 @@ impl App {
             false => format!("{}{mark} – Weftover", self.name()),
         };
         if title != self.title {
+            #[cfg(target_arch = "wasm32")]
+            crate::web::set_title(&title);
+            #[cfg(not(target_arch = "wasm32"))]
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title = title;
         }

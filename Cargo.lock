@@ -3126,8 +3126,13 @@ dependencies = [
  "dirs",
  "eframe",
  "egui_kittest",
+ "js-sys",
  "png",
  "rfd",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
  "weftover-core",
 ]
 

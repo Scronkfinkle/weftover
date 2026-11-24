@@ -5,6 +5,7 @@ pub mod compose;
 pub mod document;
 pub mod draft;
 pub mod drape;
+pub mod huck;
 pub mod ops;
 pub mod render;
 pub mod sequence;

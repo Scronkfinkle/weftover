@@ -24,6 +24,7 @@ pub enum Leave {
     Open,
     OpenPath(PathBuf),
     Weave(&'static str),
+    Draft(Box<Draft>),
     Home,
     Quit,
 }
@@ -74,6 +75,7 @@ pub struct App {
     pub suggested: Option<String>,
     pub dialog: Option<Dialog>,
     pub gallery: Gallery,
+    pub huck: crate::huck::Huck,
     pub toast: Option<Toast>,
     /// The start screen is showing.
     pub home: bool,
@@ -128,6 +130,7 @@ impl App {
             suggested: None,
             dialog: None,
             gallery: Gallery::default(),
+            huck: Default::default(),
             toast: None,
             home: true,
             tab: Tab::Threads,
@@ -364,6 +367,12 @@ impl App {
                     self.say(format!("New draft: {}", s.name), false, false);
                 }
             }
+            Leave::Draft(d) => {
+                self.load(*d, None);
+                self.gallery.open = false;
+                self.huck.open = false;
+                self.say("New draft", false, false);
+            }
             Leave::Home => {
                 self.load(Draft::sample(), None);
                 self.home = true;
@@ -564,6 +573,12 @@ impl App {
             ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)))
         };
         let (cmd, cmd_shift) = (Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT);
+        if self.huck.open {
+            if key(Modifiers::NONE, Key::Escape) {
+                self.huck.open = false;
+            }
+            return;
+        }
         if self.gallery.open {
             if key(Modifiers::NONE, Key::Escape) {
                 self.gallery.open = false;
@@ -658,6 +673,7 @@ impl App {
         }
         if self.cloth.is_none() {
             self.show_gallery(&ctx);
+            self.show_huck(&ctx);
         }
         self.show_dialog(&ctx);
         self.show_toast(&ctx);

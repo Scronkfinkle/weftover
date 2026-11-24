@@ -33,6 +33,8 @@ the stated number of layers. Fonts: Source Sans 3 (SIL OFL, see
   works out the fewest shafts that do both jobs and refuses past 32.
 - Blocks tab: named pieces of cloth, threading or treadling, kept as WIF files
   in the data folder and usable in any draft.
+- Loom > Huck lace designer: draw a block design; `core/huck.rs` works out the
+  threading and lifts.
 - 3D (key 4): `core/yarn.rs` estimates the washed shape, `core/drape.rs` moves
   the sheet, `app/scene.rs` draws it with the OpenGL that egui already uses.
 

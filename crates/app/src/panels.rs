@@ -194,6 +194,10 @@ impl App {
                     self.ed.selection = Selection::default();
                 }
                 ui.separator();
+                if item(ui, true, "Huck lace designer…", "") {
+                    self.huck.open = true;
+                }
+                ui.separator();
                 let mut rising = self.doc.draft().rising_shed;
                 if ui
                     .checkbox(&mut rising, "Rising shed (jack loom)")

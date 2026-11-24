@@ -9,6 +9,7 @@ mod dialogs;
 mod files;
 mod gallery;
 mod home;
+mod huck;
 mod icons;
 mod panels;
 mod scene;

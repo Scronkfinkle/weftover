@@ -233,7 +233,13 @@ impl App {
     fn gallery_cards(&mut self, ui: &mut egui::Ui) {
         let list = self.gallery.matches();
         if let Some(f) = self.gallery.family {
-            ui.weak(f.about());
+            ui.horizontal(|ui| {
+                ui.weak(f.about());
+                if f == Family::Huck && ui.button("Draw your own…").clicked() {
+                    self.huck.open = true;
+                    self.gallery.open = false;
+                }
+            });
         }
         if list.is_empty() {
             ui.add_space(60.0);

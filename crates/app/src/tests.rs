@@ -448,3 +448,31 @@ fn the_3d_view_opens_and_closes() {
     h.run_steps(3);
     assert!(h.state().cloth.is_none());
 }
+
+#[test]
+fn a_drawn_huck_design_becomes_a_draft() {
+    let mut h = harness();
+    h.state_mut().huck.open = true;
+    h.run();
+    h.get_by_label("Clear design").click();
+    h.run();
+    let before = h.state().huck.design.clone();
+    let grid = h.get_by_label("Huck design").rect();
+    click(&mut h, grid.center());
+    assert_ne!(h.state().huck.design, before, "clicking draws");
+    h.get_by_label("Heart").click();
+    h.run();
+    let want = h.state().huck.design.draft().unwrap();
+    h.get_by_label("Use in this draft").click();
+    h.run();
+    assert!(!h.state().huck.open);
+    let d = h.state().doc.draft();
+    for e in 0..56 {
+        for p in 0..56 {
+            assert_eq!(
+                d.warp_up(e, p),
+                want.warp_up(e % want.warp.len(), p % want.weft.len())
+            );
+        }
+    }
+}

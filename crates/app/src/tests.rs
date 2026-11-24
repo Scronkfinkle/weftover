@@ -128,7 +128,7 @@ fn dragging_the_cloth_selects_a_block_and_buttons_repeat_it() {
     let before = h.state().doc.draft().clone();
     select_block(&mut h);
     assert_eq!(*h.state().doc.draft(), before, "selecting must not edit");
-    h.get_by_label("Repeat both").click();
+    h.get_by_label("both").click();
     h.run();
     let d = h.state().doc.draft();
     assert_eq!((d.warp.len(), d.weft.len()), (56, 56));
@@ -285,10 +285,10 @@ fn a_weave_can_be_applied_and_undone_from_its_toast() {
     let before = h.state().doc.draft().clone();
     h.key_press_modifiers(Modifiers::COMMAND, Key::L);
     h.run();
-    assert!(h.state().gallery.open);
+    assert_eq!(h.state().places, [Place::Library]);
     h.get_by_label("Use in this draft").click();
     h.run();
-    assert!(!h.state().gallery.open);
+    assert!(h.state().places.is_empty());
     let d = h.state().doc.draft();
     assert_eq!(
         (d.warp.len(), d.weft.len()),
@@ -314,7 +314,7 @@ fn home_starts_a_draft_from_a_weave() {
     h.run();
     h.get_by_label("Start a draft").click();
     h.run();
-    assert!(!h.state().home && !h.state().gallery.open && !h.state().doc.is_dirty());
+    assert!(!h.state().home && h.state().places.is_empty() && !h.state().doc.is_dirty());
 }
 
 #[test]
@@ -368,11 +368,11 @@ fn a_weave_can_go_in_the_selection_only() {
         weft: Some(16..40),
     };
     h.run();
-    h.get_by_label("Weave…").click();
+    h.get_by_label("Change weave").click();
     h.run();
     h.get_by_label("Use in the selection").click();
     h.run();
-    assert!(!h.state().gallery.open);
+    assert!(h.state().places.is_empty());
     let d = h.state().doc.draft().clone();
     for e in 0..56 {
         for p in 0..56 {
@@ -403,11 +403,11 @@ fn a_selection_can_be_kept_and_placed_again() {
         weft: Some(0..8),
     };
     h.run();
-    h.get_by_label("Keep…").click();
+    h.get_by_label("Save block").click();
     h.run();
     h.state_mut().blocks.name = "Star".into();
     h.run();
-    h.get_by_label("Save").click();
+    h.get_by_label("Save it").click();
     h.run();
     assert_eq!(h.state().blocks.list.len(), 1);
     h.state_mut().ed.selection = Selection {
@@ -432,7 +432,7 @@ fn the_3d_view_opens_and_closes() {
     let mut h = harness();
     h.key_press(Key::Num4);
     h.run_steps(3);
-    assert!(h.state().cloth.is_some());
+    assert_eq!(h.state().places, [Place::Cloth]);
     for label in [
         "Whole cloth",
         "Hang",
@@ -446,13 +446,13 @@ fn the_3d_view_opens_and_closes() {
     }
     h.key_press(Key::Escape);
     h.run_steps(3);
-    assert!(h.state().cloth.is_none());
+    assert!(h.state().places.is_empty());
 }
 
 #[test]
 fn a_drawn_huck_design_becomes_a_draft() {
     let mut h = harness();
-    h.state_mut().huck.open = true;
+    h.state_mut().visit(Place::Huck);
     h.run();
     h.get_by_label("Clear design").click();
     h.run();
@@ -465,7 +465,7 @@ fn a_drawn_huck_design_becomes_a_draft() {
     let want = h.state().huck.design.draft().unwrap();
     h.get_by_label("Use in this draft").click();
     h.run();
-    assert!(!h.state().huck.open);
+    assert!(h.state().places.is_empty());
     let d = h.state().doc.draft();
     for e in 0..56 {
         for p in 0..56 {
@@ -473,6 +473,91 @@ fn a_drawn_huck_design_becomes_a_draft() {
                 d.warp_up(e, p),
                 want.warp_up(e % want.warp.len(), p % want.weft.len())
             );
+        }
+    }
+}
+
+#[test]
+fn back_retraces_every_step() {
+    let mut h = harness();
+    h.state_mut().visit(Place::Library);
+    h.state_mut().visit(Place::Huck);
+    h.run();
+    h.get_by_label("See in 3D").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().places,
+        [Place::Library, Place::Huck, Place::Cloth]
+    );
+    h.get_by_label("Back to huck lace designer").click();
+    h.run();
+    h.get_by_label("Back to weave structures").click();
+    h.run();
+    h.get_by_label("Back to my draft").click();
+    h.run();
+    assert!(h.state().places.is_empty());
+}
+
+#[test]
+fn the_start_screen_keeps_the_draft() {
+    let mut h = harness();
+    h.state_mut().started = true;
+    h.state_mut().edit(|d| d.title = "Scarf".into());
+    let before = h.state().doc.draft().clone();
+    h.get_by_label("Start screen").click();
+    h.run();
+    assert!(h.state().home);
+    h.get_by_label("Back to my draft (Scarf.wif, not saved yet)")
+        .click();
+    h.run();
+    assert!(!h.state().home && h.state().doc.is_dirty());
+    assert_eq!(*h.state().doc.draft(), before);
+    assert!(h.state().doc.can_undo());
+}
+
+#[test]
+fn a_drawn_huck_draft_is_not_lost_silently() {
+    let mut h = harness();
+    h.state_mut().visit(Place::Huck);
+    h.run();
+    h.get_by_label("Start a new draft").click();
+    h.run();
+    assert!(h.state().doc.is_dirty() && h.state().places.is_empty());
+}
+
+#[test]
+fn a_smaller_weave_keeps_the_loom_and_renames_a_named_draft() {
+    let mut h = harness();
+    let find = |id| weftover_core::structures::find(id).unwrap();
+    h.state_mut().apply_weave(find("huck-lace"), false);
+    h.state_mut().edit(|d| d.title = "Huck lace".into());
+    h.state_mut().apply_weave(find("plain"), false);
+    let d = h.state().doc.draft();
+    assert_eq!((d.shafts, d.treadles), (8, 8));
+    assert_eq!(d.title, "Plain weave");
+    h.state_mut().edit(|d| d.title = "Anna's scarf".into());
+    h.state_mut().apply_weave(find("huck-lace"), false);
+    assert_eq!(h.state().doc.draft().title, "Anna's scarf");
+}
+
+#[test]
+fn everything_draws_small_and_with_the_largest_text() {
+    for larger in [0, 3] {
+        let mut h = harness();
+        h.set_size(egui::vec2(1000.0, 640.0));
+        h.state_mut().settings.larger = larger;
+        let ctx = h.ctx.clone();
+        h.state_mut().apply_theme(&ctx);
+        h.state_mut().ed.selection = Selection {
+            warp: Some(0..8),
+            weft: Some(0..8),
+        };
+        h.run_steps(3);
+        for place in [Place::Library, Place::Huck] {
+            h.state_mut().visit(place);
+            h.run_steps(3);
+            assert!(h.query_by_label_contains("Back to").is_some());
+            h.state_mut().back();
         }
     }
 }

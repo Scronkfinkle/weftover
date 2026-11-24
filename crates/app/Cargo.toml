@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+public = ["weftover-core/public"]
+
 [dependencies]
 weftover-core = { path = "../core" }
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow"] }
@@ -21,7 +24,7 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = [
     "BeforeUnloadEvent", "Blob", "Document", "Element", "File", "FileList",
-    "HtmlAnchorElement", "HtmlCanvasElement", "HtmlInputElement", "Storage", "Url", "Window",
+    "HtmlAnchorElement", "HtmlCanvasElement", "HtmlInputElement", "History", "PopStateEvent", "Storage", "Url", "Window",
 ] }
 
 [dev-dependencies]

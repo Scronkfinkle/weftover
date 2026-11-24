@@ -1,6 +1,6 @@
 //! The weave library.
 
-use crate::app::{App, Leave};
+use crate::app::{App, Leave, Place};
 use crate::theme::{self, palette, primary, strong};
 use eframe::egui::{self, Frame, Pos2, Rect, ScrollArea, Sense, Stroke, TextureHandle, Vec2};
 use std::collections::HashMap;
@@ -10,11 +10,10 @@ use weftover_core::{Draft, compose};
 
 const CARD: Vec2 = Vec2::new(172.0, 182.0);
 const THUMB: f32 = 108.0;
-const DETAIL: f32 = 330.0;
+const DETAIL: f32 = 340.0;
 const SIDE: f32 = 206.0;
 
 pub struct Gallery {
-    pub open: bool,
     query: String,
     family: Option<Family>,
     shafts: Option<usize>,
@@ -32,7 +31,6 @@ type FitKey = (&'static str, u64, crate::canvas::Selection);
 impl Default for Gallery {
     fn default() -> Self {
         Self {
-            open: false,
             query: String::new(),
             family: None,
             shafts: None,
@@ -93,98 +91,62 @@ impl Gallery {
 }
 
 impl App {
-    pub fn show_gallery(&mut self, ctx: &egui::Context) {
-        if !self.gallery.open {
-            return;
-        }
-        let screen = ctx.content_rect().size();
-        let size = Vec2::new((screen.x - 90.0).min(1280.0), (screen.y - 90.0).min(860.0));
-        let modal = egui::Modal::new(egui::Id::unique("gallery"))
-            .frame(
-                Frame::popup(&ctx.global_style())
-                    .inner_margin(20)
-                    .corner_radius(14),
-            )
-            .show(ctx, |ui| {
-                ui.set_min_size(size);
-                ui.set_max_size(size);
-                self.gallery_header(ui);
-                ui.add_space(4.0);
-                ui.separator();
-                ui.spacing_mut().item_spacing.x = 14.0;
-                let height = ui.available_height();
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui(Vec2::new(SIDE, height), |ui| {
-                        ui.set_min_size(Vec2::new(SIDE, height));
-                        ui.vertical(|ui| self.gallery_families(ui));
-                    });
-                    let width = ui.available_width() - DETAIL - 14.0;
-                    ui.allocate_ui(Vec2::new(width, height), |ui| {
-                        ui.set_min_size(Vec2::new(width, height));
-                        ui.vertical(|ui| self.gallery_cards(ui));
-                    });
-                    ui.allocate_ui(Vec2::new(DETAIL, height), |ui| {
-                        ui.set_min_size(Vec2::new(DETAIL, height));
-                        ui.vertical(|ui| self.gallery_detail(ui));
-                    });
+    pub fn show_gallery(&mut self, ui: &mut egui::Ui) {
+        self.place_bar(ui, "Weave structures", |app, ui| app.gallery_header(ui));
+        let p = palette(ui);
+        let frame = Frame::new().fill(p.background).inner_margin(14);
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            let height = ui.available_height();
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui(Vec2::new(SIDE, height), |ui| {
+                    ui.set_min_size(Vec2::new(SIDE, height));
+                    ui.vertical(|ui| self.gallery_families(ui));
+                });
+                let width = ui.available_width() - DETAIL - 14.0;
+                ui.allocate_ui(Vec2::new(width, height), |ui| {
+                    ui.set_min_size(Vec2::new(width, height));
+                    ui.vertical(|ui| self.gallery_cards(ui));
+                });
+                ui.allocate_ui(Vec2::new(DETAIL, height), |ui| {
+                    ui.set_min_size(Vec2::new(DETAIL, height));
+                    ui.vertical(|ui| self.gallery_detail(ui));
                 });
             });
-        // Choosing a weave may have raised the unsaved-changes question.
-        if modal.backdrop_response.clicked() && self.dialog.is_none() {
-            self.gallery.open = false;
-        }
+        });
     }
 
     fn gallery_header(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(strong("Weaves").size(24.0));
-            ui.add_space(12.0);
-            let search = egui::TextEdit::singleline(&mut self.gallery.query)
-                .hint_text("Search: lace, scarf, double…")
-                .desired_width(240.0)
-                .margin(Vec2::new(10.0, 6.0));
-            let r = ui.add(search);
-            r.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::SearchInput, true, "Search weaves")
-            });
-            ui.add_space(8.0);
-            let shown = self
-                .gallery
-                .shafts
-                .map_or("Any loom".into(), |n| format!("Up to {n} shafts"));
-            let combo = egui::ComboBox::from_id_salt("shafts")
-                .selected_text(shown)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.gallery.shafts, None, "Any loom");
-                    for n in [4, 6, 8, 12, 16, 24, 32] {
-                        ui.selectable_value(
-                            &mut self.gallery.shafts,
-                            Some(n),
-                            format!("Up to {n} shafts"),
-                        );
-                    }
-                });
-            combo
-                .response
-                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Loom size"));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if theme::icon_button(ui, crate::icons::Icon::Close, "Close (Esc)", false, true)
-                    .clicked()
-                {
-                    self.gallery.open = false;
-                }
-                ui.add_space(8.0);
-                // The surrounding layout runs right to left.
-                ui.allocate_ui_with_layout(
-                    Vec2::new(170.0, 34.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        let options = [(View::Cloth, "Cloth"), (View::Structure, "Structure")];
-                        theme::segmented(ui, &mut self.gallery.view, &options, false);
-                    },
-                );
-            });
+        let search = egui::TextEdit::singleline(&mut self.gallery.query)
+            .hint_text("Search: lace, scarf, double…")
+            .desired_width(210.0)
+            .margin(Vec2::new(10.0, 7.0));
+        let r = ui.add(search);
+        r.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::SearchInput, true, "Search weave structures")
         });
+        let shown = self
+            .gallery
+            .shafts
+            .map_or("Any loom".into(), |n| format!("Up to {n} shafts"));
+        let combo = egui::ComboBox::from_id_salt("shafts")
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.gallery.shafts, None, "Any loom");
+                for n in [4, 6, 8, 12, 16, 24, 32] {
+                    let text = format!("Up to {n} shafts");
+                    ui.selectable_value(&mut self.gallery.shafts, Some(n), text);
+                }
+            });
+        combo
+            .response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Loom size"));
+        let options = [(View::Cloth, "Cloth"), (View::Structure, "Structure")];
+        ui.allocate_ui_with_layout(
+            Vec2::new(170.0, 34.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| theme::segmented(ui, &mut self.gallery.view, &options, false),
+        );
     }
 
     fn gallery_families(&mut self, ui: &mut egui::Ui) {
@@ -222,7 +184,7 @@ impl App {
                         self.gallery.family = family;
                     }
                 };
-                row(ui, None, "All weaves", all.len());
+                row(ui, None, "All structures", all.len());
                 for f in Family::ALL {
                     let count = all.iter().filter(|s| s.family == *f).count();
                     row(ui, Some(*f), f.name(), count);
@@ -235,16 +197,15 @@ impl App {
         if let Some(f) = self.gallery.family {
             ui.horizontal(|ui| {
                 ui.weak(f.about());
-                if f == Family::Huck && ui.button("Draw your own…").clicked() {
-                    self.huck.open = true;
-                    self.gallery.open = false;
+                if f == Family::Huck && ui.button("Draw your own huck lace").clicked() {
+                    self.visit(Place::Huck);
                 }
             });
         }
         if list.is_empty() {
             ui.add_space(60.0);
             ui.vertical_centered(|ui| {
-                ui.label(strong("No weaves match."));
+                ui.label(strong("No structures match."));
                 if ui.button("Clear search and filters").clicked() {
                     self.gallery.query.clear();
                     self.gallery.family = None;
@@ -348,8 +309,8 @@ impl App {
         let selected = !self.home && self.ed.selection != Default::default();
         let actions = match (self.home, selected) {
             (true, _) => 52.0,
-            (_, false) => 128.0,
-            _ => 190.0,
+            (_, false) => 164.0,
+            _ => 206.0,
         };
         let text_height = ui.available_height() - actions;
         ScrollArea::vertical()
@@ -411,7 +372,10 @@ impl App {
             return;
         }
         let d = self.doc.draft();
-        let note = format!("Keeps your {} × {} size", d.warp.len(), d.weft.len());
+        let mut note = format!("Keeps your {} × {} size", d.warp.len(), d.weft.len());
+        if s.shafts > d.shafts {
+            note += &format!(", grows to {} shafts", s.shafts);
+        }
         ui.checkbox(&mut self.gallery.colors, "Use its colors too");
         if selected {
             let fits = self.fits(s);
@@ -423,11 +387,16 @@ impl App {
                 let (ends, picks) = s.unit();
                 let colors = self.gallery.colors;
                 if self.weave_selection(&s.draft(ends, picks), s.name, colors) {
-                    self.gallery.open = false;
+                    self.places.clear();
                 }
             }
             match fits {
-                Ok(n) => ui.weak(format!("The whole draft will need {n} shafts")),
+                Ok(n) => ui
+                    .weak(format!("The whole draft will need {n} shafts"))
+                    .on_hover_text(
+                        "For a border, weave everything plain first, then put this in the middle. \
+                         That usually takes the fewest shafts.",
+                    ),
                 Err(e) => ui.colored_label(palette(ui).error, e),
             };
         }
@@ -452,7 +421,7 @@ impl App {
 
     fn see_button(&mut self, ui: &mut egui::Ui, s: &'static Structure) {
         if ui
-            .button("3D")
+            .button("See in 3D")
             .on_hover_text("See the yarn, and the cloth after washing")
             .clicked()
         {

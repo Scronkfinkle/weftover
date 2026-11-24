@@ -8,12 +8,15 @@ use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(not(target_arch = "wasm32"))]
 const OLD_NAME: &str = "thread-think";
+pub const MAX_LARGER: u8 = 3;
 const MAX_RECENT: usize = 8;
 const AUTOSAVE_SECONDS: u64 = if cfg!(target_arch = "wasm32") { 3 } else { 15 };
 
 #[derive(Default, Clone, PartialEq, Eq, Debug)]
 pub struct Settings {
     pub dark: bool,
+    /// Steps larger than normal text.
+    pub larger: u8,
     pub recent: Vec<PathBuf>,
 }
 
@@ -25,6 +28,7 @@ impl Settings {
         {
             match line.split_once('=') {
                 Some(("dark", v)) => s.dark = v == "true",
+                Some(("larger", v)) => s.larger = v.parse().unwrap_or(0).min(MAX_LARGER),
                 Some(("recent", v)) if s.recent.len() < MAX_RECENT => s.recent.push(v.into()),
                 _ => {}
             }
@@ -34,7 +38,7 @@ impl Settings {
 
     /// Losing settings is not worth interrupting anyone for.
     pub fn save(&self, dir: &Path) {
-        let mut text = format!("dark={}\n", self.dark);
+        let mut text = format!("dark={}\nlarger={}\n", self.dark, self.larger);
         for p in self
             .recent
             .iter()
@@ -147,6 +151,11 @@ impl Recovery {
             revision: None,
             last: Instant::now(),
         })
+    }
+
+    /// Whether a found copy is this session's.
+    pub fn owns(&self, found: &Found) -> bool {
+        self.draft == found.draft
     }
 
     pub fn pending(&self, revision: u64) -> bool {

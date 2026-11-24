@@ -27,9 +27,9 @@ pub enum Leave {
     OpenPath(PathBuf),
     Weave(&'static str),
     Draft(Box<Draft>),
+    Recover(Found),
     #[cfg(target_arch = "wasm32")]
     Bytes(String, Vec<u8>),
-    Home,
     Quit,
 }
 
@@ -52,6 +52,7 @@ pub enum Cmd {
     Shortcuts,
     Theme,
     Cloth3d,
+    Huck,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,6 +60,14 @@ pub enum Tab {
     Threads,
     Color,
     Blocks,
+    Cloth,
+}
+
+/// A full screen over the draft or the start screen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Place {
+    Library,
+    Huck,
     Cloth,
 }
 
@@ -81,6 +90,10 @@ pub struct App {
     pub gallery: Gallery,
     pub huck: crate::huck::Huck,
     pub toast: Option<Toast>,
+    /// Screens open on top of each other. Going back closes the last.
+    pub places: Vec<Place>,
+    /// There is a draft to go back to from the start screen.
+    pub started: bool,
     /// The start screen is showing.
     pub home: bool,
     pub tab: Tab,
@@ -138,6 +151,8 @@ impl App {
             gallery: Gallery::default(),
             huck: Default::default(),
             toast: None,
+            places: Vec::new(),
+            started: false,
             home: true,
             tab: Tab::Threads,
             axis: Axis::Warp,
@@ -189,6 +204,8 @@ impl App {
         self.facts = None;
         self.toast = None;
         self.cloth = None;
+        self.places.clear();
+        self.started = true;
         self.gallery.fits = None;
         self.home = false;
         if let Some(r) = &mut self.recovery {
@@ -412,26 +429,21 @@ impl App {
                 }
             }
             Leave::OpenPath(p) => self.open(&p),
+            Leave::Recover(found) => self.recover(&found),
             #[cfg(target_arch = "wasm32")]
             Leave::Bytes(name, bytes) => self.open_bytes(&name, &bytes, None),
             Leave::Weave(id) => {
                 if let Some(s) = weftover_core::structures::find(id) {
                     let (ends, picks) = crate::gallery::new_size(s);
                     self.load(s.draft(ends, picks), None);
-                    self.gallery.open = false;
                     self.say(format!("New draft: {}", s.name), false, false);
                 }
             }
             Leave::Draft(d) => {
                 self.load(*d, None);
-                self.gallery.open = false;
-                self.huck.open = false;
+                // It was drawn, not opened, so it exists nowhere else.
+                self.doc.mark_unsaved();
                 self.say("New draft", false, false);
-            }
-            Leave::Home => {
-                self.load(Draft::sample(), None);
-                self.home = true;
-                self.found = self.data.as_deref().map(Recovery::find).unwrap_or_default();
             }
             Leave::Quit => {
                 self.closing = true;
@@ -449,7 +461,16 @@ impl App {
             Cmd::Save => drop(self.save(false)),
             Cmd::SaveAs => drop(self.save(true)),
             Cmd::ExportPng => self.export_png(),
-            Cmd::Home => self.leave(ctx, Leave::Home),
+            Cmd::Home => {
+                self.home = true;
+                self.places.clear();
+                let own = self.recovery.as_ref();
+                let found = self.data.as_deref().map(Recovery::find).unwrap_or_default();
+                self.found = found
+                    .into_iter()
+                    .filter(|f| !own.is_some_and(|r| r.owns(f)))
+                    .collect();
+            }
             Cmd::Quit => self.leave(ctx, Leave::Quit),
             Cmd::Undo => self.doc.undo(),
             Cmd::Redo => self.doc.redo(),
@@ -460,7 +481,8 @@ impl App {
             }
             Cmd::ZoomIn => self.zoom(1.25),
             Cmd::ZoomOut => self.zoom(0.8),
-            Cmd::Weaves => self.gallery.open = true,
+            Cmd::Weaves => self.visit(Place::Library),
+            Cmd::Huck => self.visit(Place::Huck),
             Cmd::Cloth3d => self.open_cloth(),
             Cmd::Shortcuts => self.dialog = Some(Dialog::Shortcuts),
             Cmd::Theme => {
@@ -472,12 +494,69 @@ impl App {
         self.clamp();
     }
 
+    /// Opens a screen, remembering the way back.
+    pub fn visit(&mut self, place: Place) {
+        match self.places.iter().position(|p| *p == place) {
+            Some(i) => self.places.truncate(i + 1),
+            None => self.places.push(place),
+        }
+    }
+
+    /// Returns whether there was anywhere to go back to.
+    pub fn back(&mut self) -> bool {
+        if self.places.pop().is_some() {
+            return true;
+        }
+        let can = self.home && self.started;
+        self.home &= !can;
+        can
+    }
+
+    /// Where going back leads.
+    pub fn back_to(&self) -> String {
+        match self.places.iter().rev().nth(1) {
+            Some(Place::Library) => "weave structures".into(),
+            Some(Place::Huck) => "huck lace designer".into(),
+            Some(Place::Cloth) => "3D".into(),
+            None if self.home => "start screen".into(),
+            None => "my draft".into(),
+        }
+    }
+
+    /// The same bar on every screen: the way back, then where you are.
+    pub fn place_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        title: &str,
+        rest: impl FnOnce(&mut Self, &mut egui::Ui),
+    ) {
+        let p = crate::theme::palette(ui);
+        let frame = egui::Frame::new()
+            .fill(p.panel)
+            .inner_margin(egui::Margin::symmetric(12, 8));
+        egui::Panel::top("place").frame(frame).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let text = format!("Back to {}", self.back_to());
+                if crate::theme::back_button(ui, &text).clicked() {
+                    self.back();
+                }
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.label(crate::theme::strong(title).size(21.0));
+                ui.add_space(12.0);
+                rest(self, ui);
+            });
+        });
+    }
+
     pub fn apply_theme(&self, ctx: &egui::Context) {
         ctx.set_theme(if self.settings.dark {
             egui::Theme::Dark
         } else {
             egui::Theme::Light
         });
+        ctx.set_zoom_factor(1.0 + 0.12 * f32::from(self.settings.larger));
     }
 
     /// Always moves by at least one step, since cells are whole points.
@@ -537,8 +616,17 @@ impl App {
     }
 
     pub fn apply_weave(&mut self, s: &'static Structure, colors: bool) {
-        self.edit(|d| s.apply(d, colors));
-        self.gallery.open = false;
+        self.edit(|d| {
+            let named = weftover_core::structures::all()
+                .iter()
+                .any(|s| s.name == d.title);
+            s.apply(d, colors);
+            // A name taken from another structure would now mislead.
+            if named {
+                d.title = s.name.into();
+            }
+        });
+        self.places.clear();
         self.ed.selection = Selection::default();
         self.say(format!("Wove it as {}", s.name.to_lowercase()), false, true);
     }
@@ -623,23 +711,25 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.dialog.is_some() || self.cloth.is_some() {
+        if self.dialog.is_some() {
             return;
         }
         let key = |m: Modifiers, k: Key| {
             ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)))
         };
         let (cmd, cmd_shift) = (Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT);
-        if self.huck.open {
-            if key(Modifiers::NONE, Key::Escape) {
-                self.huck.open = false;
+        if !self.places.is_empty() || self.home {
+            // An open list or a field being typed in takes Escape first.
+            let busy = egui::Popup::is_any_open(ctx) || ctx.egui_wants_keyboard_input();
+            if !busy && !self.places.is_empty() && key(Modifiers::NONE, Key::Escape) {
+                self.back();
             }
-            return;
+            // A browser has its own Back, which arrives another way.
+            if !cfg!(target_arch = "wasm32") && key(Modifiers::ALT, Key::ArrowLeft) {
+                self.back();
+            }
         }
-        if self.gallery.open {
-            if key(Modifiers::NONE, Key::Escape) {
-                self.gallery.open = false;
-            }
+        if !self.places.is_empty() {
             return;
         }
         for (m, k, c) in [
@@ -736,20 +826,25 @@ impl App {
             if let Some((name, bytes)) = arrived {
                 self.leave(&ctx, Leave::Bytes(name, bytes));
             }
+            if crate::web::went_back() {
+                if self.dialog.is_some() {
+                    self.dialog = None;
+                } else if !self.back() && !self.home {
+                    self.run(&ctx, Cmd::Home);
+                } else if self.places.is_empty() && self.home && !self.started {
+                    crate::web::leave_page();
+                }
+            }
             let dirty = self.doc.is_dirty();
             crate::web::DIRTY.store(dirty, std::sync::atomic::Ordering::Relaxed);
         }
         self.shortcuts(&ctx);
-        if self.cloth.is_some() {
-            self.show_cloth(ui);
-        } else if self.home {
-            self.show_home(ui);
-        } else {
-            self.show_editor(ui);
-        }
-        if self.cloth.is_none() {
-            self.show_gallery(&ctx);
-            self.show_huck(&ctx);
+        match self.places.last() {
+            Some(Place::Library) => self.show_gallery(ui),
+            Some(Place::Huck) => self.show_huck(ui),
+            Some(Place::Cloth) => self.show_cloth(ui),
+            None if self.home => self.show_home(ui),
+            None => self.show_editor(ui),
         }
         self.show_dialog(&ctx);
         self.show_toast(&ctx);

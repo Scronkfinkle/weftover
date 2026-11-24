@@ -1,9 +1,9 @@
 //! The editor around the canvas: top bar, side panel and bottom bar.
 
-use crate::app::{App, Cmd, Tab};
+use crate::app::{App, Cmd, Place, Tab};
 use crate::canvas::{Selection, Tool, color32};
 use crate::icons::Icon;
-use crate::theme::{heading, icon_button, palette, primary, segmented, strong};
+use crate::theme::{heading, icon_button, palette, primary, segmented, strong, tool_button};
 use eframe::egui::{
     self, Button, DragValue, Frame, Margin, ScrollArea, Sense, Stroke, TextEdit, Vec2,
 };
@@ -35,7 +35,7 @@ impl App {
             .show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("bottom")
             .frame(bar)
-            .exact_size(58.0)
+            .exact_size(96.0)
             .show(ui, |ui| self.bottom_bar(ui));
         egui::Panel::left("side")
             .frame(Frame::new().fill(p.panel).inner_margin(12))
@@ -55,71 +55,113 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let mut chosen = None;
         ui.horizontal(|ui| {
+            if tool_button(
+                ui,
+                Icon::Home,
+                "Start screen",
+                "Your draft stays open",
+                false,
+                true,
+            )
+            .clicked()
+            {
+                chosen = Some(Cmd::Home);
+            }
+            ui.separator();
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 // A menu bar takes all the width it is offered.
                 ui.set_max_width(262.0);
                 self.menus(ui, &mut chosen);
             });
-            ui.separator();
-            for (icon, label, tool) in [
-                (Icon::Pencil, "Draw (D)", Tool::Draw),
-                (Icon::Select, "Select threads (S)", Tool::Select),
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if tool_button(
+                    ui,
+                    Icon::Cube,
+                    "See in 3D",
+                    "The yarn, and the cloth after washing (4)",
+                    false,
+                    true,
+                )
+                .clicked()
+                {
+                    chosen = Some(Cmd::Cloth3d);
+                }
+                if primary(ui, "Choose a weave structure")
+                    .on_hover_text("Browse twills, lace, overshot and the rest (Ctrl+L)")
+                    .clicked()
+                {
+                    chosen = Some(Cmd::Weaves);
+                }
+                let mark = if self.doc.is_dirty() {
+                    " (not saved)"
+                } else {
+                    ""
+                };
+                let name = format!("{}{mark}", self.name());
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add_space(8.0);
+                    ui.add(egui::Label::new(strong(name)).truncate());
+                });
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (icon, text, hint, tool) in [
+                (
+                    Icon::Pencil,
+                    "Draw",
+                    "Click squares to fill them (D)",
+                    Tool::Draw,
+                ),
+                (
+                    Icon::Select,
+                    "Select",
+                    "Choose threads or a block (S)",
+                    Tool::Select,
+                ),
             ] {
-                if icon_button(ui, icon, label, self.ed.tool == tool, true).clicked() {
+                if tool_button(ui, icon, text, hint, self.ed.tool == tool, true).clicked() {
                     self.ed.tool = tool;
                 }
             }
             ui.separator();
-            if icon_button(ui, Icon::Undo, "Undo (Ctrl+Z)", false, self.doc.can_undo()).clicked() {
+            if tool_button(ui, Icon::Save, "Save", "Ctrl+S", false, true).clicked() {
+                chosen = Some(Cmd::Save);
+            }
+            if tool_button(ui, Icon::Undo, "Undo", "Ctrl+Z", false, self.doc.can_undo()).clicked() {
                 chosen = Some(Cmd::Undo);
             }
-            if icon_button(ui, Icon::Redo, "Redo (Ctrl+Y)", false, self.doc.can_redo()).clicked() {
+            if tool_button(ui, Icon::Redo, "Redo", "Ctrl+Y", false, self.doc.can_redo()).clicked() {
                 chosen = Some(Cmd::Redo);
             }
             ui.separator();
-            if primary(ui, "Weaves")
-                .on_hover_text("Browse the weave library (Ctrl+L)")
-                .clicked()
-            {
-                chosen = Some(Cmd::Weaves);
+            ui.allocate_ui_with_layout(
+                Vec2::new(212.0, 36.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    let views = [
+                        (View::Color, "Color"),
+                        (View::Structure, "Structure"),
+                        (View::Cloth, "Cloth"),
+                    ];
+                    segmented(ui, &mut self.ed.view, &views, false);
+                },
+            );
+            let hint = "Show the back of the cloth";
+            if tool_button(ui, Icon::Flip, "Underside", hint, self.ed.back, true).clicked() {
+                self.ed.back = !self.ed.back;
             }
-            if ui
-                .button("3D")
-                .on_hover_text("See the yarn and the cloth in 3D (4)")
-                .clicked()
-            {
-                chosen = Some(Cmd::Cloth3d);
+            ui.separator();
+            for (icon, text, c) in [
+                (Icon::Minus, "Smaller", Cmd::ZoomOut),
+                (Icon::Plus, "Larger", Cmd::ZoomIn),
+                (Icon::Fit, "Show all", Cmd::Fit),
+            ] {
+                if tool_button(ui, icon, text, "", false, true).clicked() {
+                    chosen = Some(c);
+                }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(ui, Icon::Fit, "Fit whole draft (F)", false, true).clicked() {
-                    chosen = Some(Cmd::Fit);
-                }
-                if icon_button(ui, Icon::Plus, "Zoom in", false, true).clicked() {
-                    chosen = Some(Cmd::ZoomIn);
-                }
-                if icon_button(ui, Icon::Minus, "Zoom out", false, true).clicked() {
-                    chosen = Some(Cmd::ZoomOut);
-                }
-                ui.separator();
-                let flip =
-                    icon_button(ui, Icon::Flip, "Underside of the cloth", self.ed.back, true);
-                if flip.clicked() {
-                    self.ed.back = !self.ed.back;
-                }
-                ui.allocate_ui_with_layout(
-                    Vec2::new(212.0, 34.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        let views = [
-                            (View::Color, "Color"),
-                            (View::Structure, "Structure"),
-                            (View::Cloth, "Cloth"),
-                        ];
-                        segmented(ui, &mut self.ed.view, &views, false);
-                    },
-                );
-            });
         });
         if let Some(c) = chosen {
             self.run(&ui.ctx().clone(), c);
@@ -199,7 +241,7 @@ impl App {
                 }
                 ui.separator();
                 if item(ui, true, "Huck lace designer…", "") {
-                    self.huck.open = true;
+                    self.visit(Place::Huck);
                 }
                 ui.separator();
                 let mut rising = self.doc.draft().rising_shed;
@@ -216,6 +258,16 @@ impl App {
                 let mut dark = self.settings.dark;
                 if ui.checkbox(&mut dark, "Dark colors").changed() {
                     *chosen = Some(Cmd::Theme);
+                }
+                ui.separator();
+                ui.label("Text size");
+                for (n, text) in ["Normal", "Large", "Larger", "Largest"].iter().enumerate() {
+                    let n = n as u8;
+                    if ui.radio(self.settings.larger == n, *text).clicked() {
+                        self.settings.larger = n;
+                        self.apply_theme(&ui.ctx().clone());
+                        self.save_settings();
+                    }
                 }
             });
             ui.menu_button("Help", |ui| {
@@ -395,7 +447,7 @@ impl App {
                 self.try_edit(|d| ops::insert(d, axis, at, &new));
             }
             if ui
-                .button("Read")
+                .button("Show mine")
                 .on_hover_text("Writes the threads you have here as a sequence")
                 .clicked()
             {
@@ -405,7 +457,8 @@ impl App {
                 self.sequence = sequence::format(&sets);
             }
         });
-        if let Some(p) = sequence::period(self.doc.draft().threads(axis)) {
+        let repeat = sequence::period(self.doc.draft().threads(axis));
+        if let Some(p) = repeat.filter(|p| *p > 1) {
             let name = if axis == Axis::Warp { "ends" } else { "picks" };
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!("Repeats every {p} {name}."));
@@ -439,8 +492,8 @@ impl App {
         });
         ui.horizontal_wrapped(|ui| {
             ui.weak("For every other structure, see");
-            if ui.link("Weaves").clicked() {
-                self.gallery.open = true;
+            if ui.link("weave structures").clicked() {
+                self.visit(Place::Library);
             }
         });
     }
@@ -682,47 +735,51 @@ impl App {
 
     /// A fixed strip, so nothing moves when a block is selected.
     fn bottom_bar(&mut self, ui: &mut egui::Ui) {
-        ScrollArea::horizontal().id_salt("bottom").show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                let s = self.ed.selection.clone();
-                if s != Selection::default() {
-                    self.block_bar(ui, &s);
-                    return;
-                }
-                let select = ui
-                    .add(Button::new("Select by number"))
-                    .on_hover_text("Choose ends and picks by typing");
-                if select.clicked() {
-                    let d = self.doc.draft();
-                    self.ed.selection = Selection {
-                        warp: Some(0..d.warp.len().min(16)),
-                        weft: Some(0..d.weft.len().min(16)),
-                    };
-                }
-                ui.weak("Drag across the cloth to select a block and repeat it.");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(&self.canvas.status);
+        ScrollArea::vertical()
+            .id_salt("bottom")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let s = self.ed.selection.clone();
+                    if s != Selection::default() {
+                        self.block_bar(ui, &s);
+                        return;
+                    }
+                    let select = ui
+                        .add(Button::new("Select by number"))
+                        .on_hover_text("Choose ends and picks by typing");
+                    if select.clicked() {
+                        let d = self.doc.draft();
+                        self.ed.selection = Selection {
+                            warp: Some(0..d.warp.len().min(16)),
+                            weft: Some(0..d.weft.len().min(16)),
+                        };
+                    }
+                    ui.weak("Drag across the cloth to select a block and repeat it.");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(&self.canvas.status);
+                    });
                 });
             });
-        });
     }
 
     fn block_bar(&mut self, ui: &mut egui::Ui, s: &Selection) {
         self.range_fields(ui, Axis::Warp);
         self.range_fields(ui, Axis::Weft);
         if ui
-            .button("Weave…")
+            .button("Change weave")
             .on_hover_text("Choose a weave for just this block")
             .clicked()
         {
-            self.gallery.open = true;
+            self.visit(Place::Library);
         }
         if ui
-            .button("Keep…")
+            .button("Save block")
             .on_hover_text("Save it as a named block")
             .clicked()
         {
             self.tab = Tab::Blocks;
+            self.blocks.ask_name = true;
         }
         ui.separator();
         ui.label("Repeat");
@@ -733,7 +790,8 @@ impl App {
                 .filter_map(|a| s.get(*a).clone().map(|r| (*a, r)))
                 .collect();
             let on = ranges.len() == axes.len();
-            if icon_button(ui, icon, label, false, on).clicked() {
+            let word = label.rsplit(' ').next().unwrap_or(label);
+            if tool_button(ui, icon, word, label, false, on).clicked() {
                 self.edit(|d| {
                     for (axis, r) in ranges {
                         let all = 0..d.threads(axis).len();
@@ -771,13 +829,13 @@ impl App {
             }
         }
         ui.separator();
-        if icon_button(ui, Icon::Target, "Zoom to it", false, true).clicked() {
+        if tool_button(ui, Icon::Target, "Zoom to it", "", false, true).clicked() {
             let d = self.doc.draft();
             let ends = s.warp.clone().unwrap_or(0..d.warp.len());
             let picks = s.weft.clone().unwrap_or(0..d.weft.len());
             self.canvas.zoom_to(&mut self.ed, ends, picks);
         }
-        if icon_button(ui, Icon::Close, "Deselect (Esc)", false, true).clicked() {
+        if tool_button(ui, Icon::Close, "Deselect", "Esc", false, true).clicked() {
             self.ed.selection = Selection::default();
         }
     }

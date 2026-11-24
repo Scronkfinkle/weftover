@@ -101,6 +101,11 @@ impl Family {
     }
 }
 
+/// Atwater died in 1956, so her book is protected until 2027 in countries that
+/// count seventy years from an author's death. A build for the whole world
+/// waits for that.
+const HELD_BACK: &str = "Atwater";
+
 /// A weave structure in the notation read by [`sequence`].
 #[derive(Clone, Copy)]
 pub struct Structure {
@@ -132,8 +137,13 @@ pub struct Structure {
 }
 
 pub fn all() -> &'static [Structure] {
-    static ALL: LazyLock<Vec<Structure>> =
-        LazyLock::new(|| [library::LIBRARY, collected::COLLECTED].concat());
+    static ALL: LazyLock<Vec<Structure>> = LazyLock::new(|| {
+        let mut list = [library::LIBRARY, collected::COLLECTED].concat();
+        if cfg!(feature = "public") {
+            list.retain(|s| !s.source.contains(HELD_BACK));
+        }
+        list
+    });
     &ALL
 }
 
@@ -206,19 +216,20 @@ impl Structure {
     }
 
     /// Reweaves a draft in this structure, keeping its size, title, notes and
-    /// shed direction. Without `colors`, every thread keeps its color.
+    /// shed direction, and any spare shafts and treadles. Without `colors`, every thread keeps its color.
     pub fn apply(&self, d: &mut Draft, colors: bool) {
-        d.shafts = self.shafts;
+        let treadles = d.treadles.max(self.treadles());
+        d.shafts = d.shafts.max(self.shafts);
         d.mode = Mode::Treadled;
         d.tieup = sets(self.tieup, self.shafts);
-        d.treadles = d.tieup.len();
         if !d.rising_shed {
             ops::tieup_invert(d);
         }
         let (threading, treadling) = (
             sets(self.threading, d.shafts),
-            sets(self.treadling, d.treadles),
+            sets(self.treadling, self.treadles()),
         );
+        ops::set_treadles(d, treadles);
         ops::fill_sequence(d, Axis::Warp, None, &threading);
         ops::fill_sequence(d, Axis::Weft, None, &treadling);
         if !colors {

@@ -7,10 +7,7 @@ use weftover_core::huck::{Design, MAX_SIDE};
 use weftover_core::render::{self, View};
 use weftover_core::{Draft, draft::LOOM_SHAFTS};
 
-const GRID: f32 = 400.0;
-
 pub struct Huck {
-    pub open: bool,
     pub design: Design,
     mirror: bool,
     /// What the current drag is painting.
@@ -21,7 +18,6 @@ pub struct Huck {
 impl Default for Huck {
     fn default() -> Self {
         Self {
-            open: false,
             design: diamond(),
             mirror: true,
             brush: None,
@@ -73,11 +69,11 @@ impl Huck {
         self.made = Some((self.design.clone(), draft, texture));
     }
 
-    fn grid(&mut self, ui: &mut egui::Ui) {
+    fn grid(&mut self, ui: &mut egui::Ui, side: f32) {
         let (cols, rows) = (self.design.cols(), self.design.rows());
-        let cell = (GRID / cols.max(rows) as f32).floor();
+        let cell = (side / cols.max(rows) as f32).floor();
         let size = Vec2::new(cols as f32, rows as f32) * cell;
-        let (space, r) = ui.allocate_exact_size(Vec2::splat(GRID), Sense::click_and_drag());
+        let (space, r) = ui.allocate_exact_size(Vec2::splat(side), Sense::click_and_drag());
         let rect = Rect::from_center_size(space.center(), size);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Huck design"));
         let p = palette(ui);
@@ -117,30 +113,23 @@ impl Huck {
 }
 
 impl App {
-    pub fn show_huck(&mut self, ctx: &egui::Context) {
-        if !self.huck.open {
-            return;
-        }
-        let modal = egui::Modal::new(egui::Id::unique("huck"))
-            .frame(
-                Frame::popup(&ctx.global_style())
-                    .inner_margin(20)
-                    .corner_radius(14),
-            )
-            .show(ctx, |ui| {
-                ui.set_width(890.0);
-                ui.label(strong("Huck lace designer").size(24.0));
-                ui.weak("Draw where the lace goes. Everything else weaves plain.");
-                ui.add_space(6.0);
+    pub fn show_huck(&mut self, ui: &mut egui::Ui) {
+        self.place_bar(ui, "Huck lace designer", |_, ui| {
+            ui.weak("Draw where the lace goes. Everything else weaves plain.");
+        });
+        let p = palette(ui);
+        let frame = Frame::new().fill(p.background).inner_margin(20);
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+            egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
                 ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 18.0;
-                    self.huck.grid(ui);
+                    ui.spacing_mut().item_spacing.x = 20.0;
+                    let side = (ui.ctx().content_rect().height() - 120.0).clamp(300.0, 720.0);
+                    let side = side.min(ui.available_width() - 460.0).max(300.0);
+                    self.huck.grid(ui, side);
                     ui.vertical(|ui| self.huck_side(ui));
                 });
             });
-        if modal.backdrop_response.clicked() && self.dialog.is_none() {
-            self.huck.open = false;
-        }
+        });
     }
 
     fn huck_side(&mut self, ui: &mut egui::Ui) {
@@ -241,14 +230,14 @@ impl App {
                     } else if let Some(d) = &draft
                         && self.weave_selection(d, "huck lace", false)
                     {
-                        self.huck.open = false;
+                        self.places.clear();
                     }
                 }
                 if !self.home {
                     start |= ui.button("Start a new draft").clicked();
                 }
                 see |= ui
-                    .button("3D")
+                    .button("See in 3D")
                     .on_hover_text("See the yarn, and the lace after washing")
                     .clicked();
                 let Some(d) = draft else { return };
@@ -258,9 +247,6 @@ impl App {
                     self.open_cloth_of(d, "Huck lace");
                 }
             });
-            if ui.button("Close").clicked() {
-                self.huck.open = false;
-            }
         });
     }
 }

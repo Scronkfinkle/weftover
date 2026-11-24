@@ -3,3 +3,7 @@ name = "weftover-core"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[features]
+# Leaves out weaves that are not yet public domain everywhere.
+public = []

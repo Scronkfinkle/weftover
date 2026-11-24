@@ -41,6 +41,7 @@ pub enum Dialog {
     New(Size),
     Resize(Size),
     Unsaved(Leave),
+    Discard(crate::store::Found),
     Shortcuts,
     Message(String, Vec<String>),
 }
@@ -120,6 +121,8 @@ impl App {
                         ui.label("This draft has changes that have not been saved.");
                         buttons(ui, |ui| {
                             let (a, b) = (to.clone(), to.clone());
+                            // Enter on a chosen button means that button.
+                            let enter = enter && ui.memory(|m| m.focused().is_none());
                             if primary(ui, "Save").clicked() || enter {
                                 then = Some(Box::new(move |app, ctx| {
                                     if app.save(false) {
@@ -131,6 +134,20 @@ impl App {
                                 then = Some(Box::new(move |app, ctx| app.go(ctx, b)));
                             }
                             close |= ui.button("Cancel").clicked();
+                        });
+                    }
+                    Dialog::Discard(found) => {
+                        ui.heading("Discard this work?");
+                        ui.label(format!("{} cannot be brought back afterwards.", found.name));
+                        buttons(ui, |ui| {
+                            close |= primary(ui, "Keep it").clicked();
+                            if ui.button("Discard for good").clicked() {
+                                let found = found.clone();
+                                then = Some(Box::new(move |app, ctx| {
+                                    found.discard();
+                                    app.run(ctx, crate::app::Cmd::Home);
+                                }));
+                            }
                         });
                     }
                     Dialog::Shortcuts => {
@@ -161,6 +178,10 @@ impl App {
 
     pub fn show_toast(&mut self, ctx: &egui::Context) {
         let Some(toast) = &self.toast else { return };
+        // Undo must not change the draft behind another screen.
+        if !self.places.is_empty() && toast.undo.is_some() {
+            return;
+        }
         let left = toast.until.saturating_duration_since(Instant::now());
         if left.is_zero() {
             self.toast = None;

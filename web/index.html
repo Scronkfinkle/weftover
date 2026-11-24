@@ -19,16 +19,6 @@
 <canvas id="weftover"></canvas>
 <div id="loading">Loading Weftover…</div>
 <noscript>Weftover needs JavaScript to run in a browser.</noscript>
-<script type="module">
-  import init from "./weftover.js";
-  init().catch((e) => {
-    // The runner throws to unwind once it has started.
-    if (!String(e).includes("exceptions for control flow")) {
-      document.getElementById("loading").textContent =
-        "Weftover could not start: " + e;
-      console.error(e);
-    }
-  });
-</script>
+<script type="module" src="./boot.js"></script>
 </body>
 </html>

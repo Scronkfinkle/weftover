@@ -164,6 +164,64 @@ pub fn primary(ui: &mut Ui, text: &str) -> egui::Response {
     ui.add(button)
 }
 
+/// An icon with its name beside it.
+pub fn tool_button(
+    ui: &mut Ui,
+    icon: Icon,
+    text: &str,
+    hint: &str,
+    on: bool,
+    enabled: bool,
+) -> egui::Response {
+    let p = palette(ui);
+    let ink = match (enabled, on) {
+        (false, _) => p.weak.gamma_multiply(0.5),
+        (_, true) => p.accent,
+        _ => p.ink,
+    };
+    let font = FontId::proportional(15.0);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, ink);
+    let size = Vec2::new(galley.size().x + 42.0, 36.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, r) = ui.allocate_exact_size(size, sense);
+    let fill = match (on, enabled && r.hovered()) {
+        (true, _) => p.accent_soft,
+        (_, true) => p.hover,
+        _ => Color32::TRANSPARENT,
+    };
+    ui.painter().rect_filled(rect, 7.0, fill);
+    if r.has_focus() {
+        let line = Stroke::new(1.5, p.accent);
+        ui.painter()
+            .rect_stroke(rect, 7.0, line, egui::StrokeKind::Inside);
+    }
+    let at = rect.left_center() + Vec2::new(18.0, 0.0);
+    let square = egui::Rect::from_center_size(at, Vec2::splat(17.0));
+    icons::paint(ui.painter(), square, icon, Stroke::new(1.6, ink));
+    let left = rect.left_center() + Vec2::new(33.0, -galley.size().y / 2.0);
+    ui.painter().galley(left, galley, ink);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, text));
+    if hint.is_empty() {
+        r
+    } else {
+        r.on_hover_text(hint)
+    }
+}
+
+/// The way out, always at the top left.
+pub fn back_button(ui: &mut Ui, text: &str) -> egui::Response {
+    let p = palette(ui);
+    egui::Frame::new()
+        .fill(p.accent_soft)
+        .corner_radius(8)
+        .show(ui, |ui| tool_button(ui, Icon::Back, text, "", false, true))
+        .inner
+}
+
 pub fn icon_button(
     ui: &mut Ui,
     icon: Icon,

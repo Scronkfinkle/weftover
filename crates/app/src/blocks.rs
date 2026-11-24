@@ -59,6 +59,8 @@ pub struct Blocks {
     pub list: Vec<Block>,
     pub name: String,
     pub colors: bool,
+    /// The name is about to be typed.
+    pub ask_name: bool,
     /// The last one deleted, in case that was a slip.
     deleted: Option<Block>,
     pictures: HashMap<PathBuf, TextureHandle>,
@@ -187,7 +189,7 @@ impl App {
             _ => None,
         };
         ui.horizontal(|ui| {
-            let width = ui.available_width() - 66.0;
+            let width = ui.available_width() - 78.0;
             let r = ui.add_enabled(
                 kind.is_some(),
                 TextEdit::singleline(&mut self.blocks.name)
@@ -196,10 +198,13 @@ impl App {
                     .margin(Vec2::new(8.0, 6.0)),
             );
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Block name"));
+            if std::mem::take(&mut self.blocks.ask_name) {
+                r.request_focus();
+            }
             let name = self.blocks.name.trim().to_owned();
             let ok = kind.is_some() && !name.is_empty();
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let save = ui.add_enabled(ok, Button::new("Save")).clicked();
+            let save = ui.add_enabled(ok, Button::new("Save it")).clicked();
             if let (true, Some((kind, _))) = (ok && (save || enter), kind) {
                 let d = self.doc.draft();
                 let ends = s.warp.clone().unwrap_or(0..d.warp.len());
@@ -207,7 +212,11 @@ impl App {
                 match self.blocks.add(&name, kind, compose::crop(d, ends, picks)) {
                     Ok(()) => {
                         self.blocks.name.clear();
-                        self.say(format!("Saved the block “{name}”"), false, false);
+                        self.say(
+                            format!("Saved “{name}”. Select somewhere else to use it."),
+                            false,
+                            false,
+                        );
                     }
                     Err(e) => self.say(e, true, false),
                 }
@@ -322,6 +331,7 @@ impl App {
     /// Weaves a pattern over the selected block only.
     pub fn weave_selection(&mut self, pattern: &Draft, name: &str, colors: bool) -> bool {
         let s = self.ed.selection.clone();
+        let whole = s == Default::default();
         let before = self.doc.draft().shafts;
         let ok = self.try_edit(|d| {
             let ends = s.warp.unwrap_or(0..d.warp.len());
@@ -331,7 +341,11 @@ impl App {
         });
         if ok {
             let d = self.doc.draft();
-            let mut text = format!("Wove “{name}” in the selection");
+            let place = match whole {
+                true => "everywhere",
+                false => "in the selection",
+            };
+            let mut text = format!("Wove “{name}” {place}");
             if d.shafts != before {
                 text += &format!(", now {} shafts", d.shafts);
             }

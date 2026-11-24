@@ -1,6 +1,7 @@
 //! The start screen.
 
-use crate::app::{App, Cmd};
+use crate::app::{App, Cmd, Leave};
+use crate::dialogs::Dialog;
 use crate::theme::{self, palette, strong};
 use eframe::egui::{self, Color32, Frame, Sense, Stroke, Vec2};
 use weftover_core::render::{self, View};
@@ -25,7 +26,7 @@ impl App {
                 egui::ScrollArea::vertical()
                     .auto_shrink(false)
                     .show(ui, |ui| {
-                        let width = 620.0_f32.min(ui.available_width() - 40.0);
+                        let width = 760.0_f32.min(ui.available_width() - 40.0);
                         let side = (ui.available_width() - width) / 2.0;
                         ui.horizontal_top(|ui| {
                             ui.add_space(side);
@@ -49,12 +50,14 @@ impl App {
             });
         match choice {
             Some(Choice::Run(c)) => self.run(&ctx, c),
-            Some(Choice::Open(path)) => self.open(&path),
+            Some(Choice::Open(path)) => self.leave(&ctx, Leave::OpenPath(path)),
             Some(Choice::Recover(i)) => {
                 let found = self.found[i].clone();
-                self.recover(&found);
+                self.leave(&ctx, Leave::Recover(found));
             }
-            Some(Choice::Discard(i)) => self.found.remove(i).discard(),
+            Some(Choice::Discard(i)) => {
+                self.dialog = Some(Dialog::Discard(self.found[i].clone()));
+            }
             Some(Choice::Forget(i)) => {
                 self.settings.recent.remove(i);
                 self.save_settings();
@@ -121,13 +124,26 @@ impl App {
                 });
             ui.add_space(8.0);
         }
-        ui.columns(3, |c| {
+        if self.started {
+            let dirty = if self.doc.is_dirty() {
+                ", not saved yet"
+            } else {
+                ""
+            };
+            let text = format!("Back to my draft ({}{dirty})", self.name());
+            if theme::back_button(ui, &text).clicked() {
+                self.back();
+            }
+            ui.add_space(10.0);
+        }
+        ui.columns(4, |c| {
             for (ui, (title, about, cmd)) in c.iter_mut().zip([
                 (
                     "Start from a weave",
-                    "Browse the weave library",
+                    "Choose a weave structure",
                     Cmd::Weaves,
                 ),
+                ("Draw huck lace", "Make your own design", Cmd::Huck),
                 ("Blank draft", "Choose your own size", Cmd::New),
                 ("Open a file", "Any WIF draft", Cmd::Open),
             ]) {

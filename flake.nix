@@ -49,7 +49,7 @@
           env.CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER = "wasm-ld";
           buildPhase = ''
             runHook preBuild
-            cargo build --release --offline -p weftover --target wasm32-unknown-unknown
+            cargo build --release --offline -p weftover --features public --target wasm32-unknown-unknown
             runHook postBuild
           '';
           doCheck = false;
@@ -61,13 +61,15 @@
             wasm-opt -O2 --mvp-features --enable-bulk-memory --enable-bulk-memory-opt --enable-mutable-globals --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue --enable-call-indirect-overlong $out/weftover_bg.wasm -o opt.wasm
             mv opt.wasm $out/weftover_bg.wasm
             # Names change with the contents, so browsers can cache them forever.
-            hash=$(cat $out/weftover.js $out/weftover_bg.wasm | sha256sum | cut -c1-12)
+            hash=$(cat $out/weftover.js $out/weftover_bg.wasm web/boot.js | sha256sum | cut -c1-12)
             mv $out/weftover_bg.wasm $out/weftover-$hash.wasm
             substitute $out/weftover.js $out/weftover-$hash.js \
               --replace-fail weftover_bg.wasm weftover-$hash.wasm
             rm $out/weftover.js
-            substitute web/index.html $out/index.html \
+            substitute web/boot.js $out/weftover-boot-$hash.js \
               --replace-fail ./weftover.js ./weftover-$hash.js
+            substitute web/index.html $out/index.html \
+              --replace-fail ./boot.js ./weftover-boot-$hash.js
             cp crates/app/assets/SourceSans3-LICENSE.md $out/
             runHook postInstall
           '';

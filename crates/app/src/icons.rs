@@ -17,6 +17,10 @@ pub enum Icon {
     Both,
     Close,
     Target,
+    Back,
+    Home,
+    Cube,
+    Save,
 }
 
 pub fn paint(painter: &Painter, rect: Rect, icon: Icon, stroke: Stroke) {
@@ -106,6 +110,32 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, stroke: Stroke) {
         Icon::Close => {
             line(&[(0.15, 0.15), (0.85, 0.85)]);
             line(&[(0.85, 0.15), (0.15, 0.85)]);
+        }
+        Icon::Back => {
+            line(&[(0.95, 0.5), (0.05, 0.5)]);
+            line(&[(0.42, 0.13), (0.05, 0.5), (0.42, 0.87)]);
+        }
+        Icon::Home => {
+            line(&[(0.02, 0.5), (0.5, 0.06), (0.98, 0.5)]);
+            line(&[(0.16, 0.4), (0.16, 0.95), (0.84, 0.95), (0.84, 0.4)]);
+        }
+        Icon::Save => {
+            line(&[(0.5, 0.02), (0.5, 0.66)]);
+            line(&[(0.22, 0.4), (0.5, 0.68), (0.78, 0.4)]);
+            line(&[(0.05, 0.7), (0.05, 0.96), (0.95, 0.96), (0.95, 0.7)]);
+        }
+        Icon::Cube => {
+            line(&[
+                (0.5, 0.02),
+                (0.94, 0.26),
+                (0.94, 0.76),
+                (0.5, 0.98),
+                (0.06, 0.76),
+                (0.06, 0.26),
+                (0.5, 0.02),
+            ]);
+            line(&[(0.06, 0.26), (0.5, 0.5), (0.94, 0.26)]);
+            line(&[(0.5, 0.5), (0.5, 0.98)]);
         }
         Icon::Target => {
             painter.circle_stroke(at(0.5, 0.5), rect.width() * 0.33, stroke);

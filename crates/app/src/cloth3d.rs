@@ -1,9 +1,9 @@
 //! The 3D view: yarn close up or the whole cloth, still, hanging or draped.
 
-use crate::app::App;
+use crate::app::{App, Place};
 use crate::scene::{Cloth, Frame, Picture, Scene};
-use crate::theme::{self, heading, palette, primary, segmented, strong};
-use eframe::egui::{self, Margin, Sense, Slider, Vec2};
+use crate::theme::{self, heading, palette, segmented};
+use eframe::egui::{self, Sense, Slider, Vec2};
 use eframe::egui_glow;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
@@ -212,6 +212,7 @@ impl App {
         };
         let center = (middle(Axis::Warp, ends), middle(Axis::Weft, picks));
         self.cloth = Some(Cloth3d::new(d, self.name(), center, self.scene.clone()));
+        self.visit(Place::Cloth);
     }
 
     /// Opens the 3D view of something that is not the current draft.
@@ -219,40 +220,28 @@ impl App {
         let center = (d.warp.len() / 2, d.weft.len() / 2);
         let view = Cloth3d::new(d, title.to_owned(), center, self.scene.clone());
         self.cloth = Some(view);
+        self.visit(Place::Cloth);
     }
 
     pub fn show_cloth(&mut self, ui: &mut egui::Ui) {
         let Some(mut c) = self.cloth.take() else {
+            self.back();
             return;
         };
         let p = palette(ui);
-        let mut close = false;
-        egui::Panel::top("cloth-top")
-            .frame(
-                egui::Frame::new()
-                    .fill(p.panel)
-                    .inner_margin(Margin::symmetric(12, 6)),
-            )
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(strong(format!("{} in 3D", c.title)).size(19.0));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        close |= primary(ui, "Done")
-                            .on_hover_text("Back to the draft (Esc)")
-                            .clicked();
-                        if ui.button("Reset view").clicked() {
-                            c.face();
-                        }
-                        if ui
-                            .button("Turn over")
-                            .on_hover_text("Look at the other side")
-                            .clicked()
-                        {
-                            c.yaw += std::f32::consts::PI;
-                        }
-                    });
-                });
-            });
+        let title = format!("{} in 3D", c.title);
+        self.place_bar(ui, &title, |_, ui| {
+            if ui
+                .button("Turn over")
+                .on_hover_text("Look at the other side")
+                .clicked()
+            {
+                c.yaw += std::f32::consts::PI;
+            }
+            if ui.button("Reset view").clicked() {
+                c.face();
+            }
+        });
         egui::Panel::right("cloth-side")
             .frame(egui::Frame::new().fill(p.panel).inner_margin(14))
             .exact_size(280.0)
@@ -265,10 +254,7 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.background))
             .show(ui, |ui| cloth_canvas(ui, &mut c, &mut self.cloth_version));
-        close |= ui.input(|i| i.key_pressed(egui::Key::Escape));
-        if !close {
-            self.cloth = Some(c);
-        }
+        self.cloth = Some(c);
     }
 }
 

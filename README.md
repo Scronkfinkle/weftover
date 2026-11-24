@@ -7,6 +7,7 @@ A native weaving draft editor in Rust and egui. No web UI.
     nix run                 # run it
     nix develop             # dev shell: cargo run, cargo test
     nix flake check         # build and test the package
+    nix build .#web         # static files for the browser, see deploy/
 
 - `crates/core`: draft model, editing operations, undo, WIF, rendering, analysis,
   and the weave library (`structures/`). No UI code.

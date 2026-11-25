@@ -6,8 +6,14 @@
 //! floats, nothing does and they draw together. Letting every crossing settle
 //! between those pulls gives waffle its cells, lace its holes and deflected
 //! double weave its curves.
+//!
+//! Threads that only float past each other are not tied together there, so
+//! each keeps its own place. That is what lets one layer of a deflected double
+//! weave close over the patch of another.
 
 use crate::draft::Draft;
+use crate::drape::V3;
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 /// More crossings than this are too many to draw as yarn.
@@ -16,6 +22,12 @@ const PASSES: usize = 260;
 /// Spacing where threads are held apart, and where they are free to close up.
 const APART: f32 = 1.06;
 const CLOSE: f32 = 0.52;
+/// How strongly threads floating past each other still follow each other.
+const FOLLOW: f32 = 0.004;
+/// How strongly threads pull.
+const PULL: f32 = 0.22;
+/// How far apart, front to back, threads floating past each other come.
+const LAYER: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Yarn {
@@ -33,8 +45,8 @@ pub struct Threads {
     pub up: Vec<u8>,
     /// Each end, then each pick.
     pub colors: Vec<[u8; 4]>,
-    /// Each crossing after washing: across, up, and how far the warp and the
-    /// weft bow out of the cloth there.
+    /// The warp at each crossing after washing: across, up, and out of the
+    /// cloth. Then the same for the weft. The last number is unused.
     pub washed: Vec<[f32; 4]>,
 }
 
@@ -68,12 +80,170 @@ fn floats(len: usize, up: impl Fn(usize) -> bool) -> Vec<(usize, f32)> {
     out
 }
 
+/// Crossings where threads of different layers float past each other.
+///
+/// A thread that goes over or under another by itself is tied to it, and
+/// threads tied together, even through others, are one layer. Ties are followed
+/// only nearby, so a border or a join elsewhere does not merge the layers.
+fn free(c: &Cloth) -> Vec<bool> {
+    const TILE: usize = 8;
+    const AROUND: usize = 12;
+    let (w, h) = (c.ends, c.picks);
+    let warp: Vec<_> = (0..w).map(|e| floats(h, |p| c.up(e, p))).collect();
+    let weft: Vec<_> = (0..h).map(|p| floats(w, |e| c.up(e, p))).collect();
+    // A float cut off by the edge only looks short.
+    let tied = |e: usize, p: usize| {
+        warp[e][p].0 == 1 && p > 0 && p + 1 < h || weft[p][e].0 == 1 && e > 0 && e + 1 < w
+    };
+    let mut free = vec![false; w * h];
+    let mut layer: Vec<usize> = Vec::new();
+    for tile in 0..w.div_ceil(TILE) * h.div_ceil(TILE) {
+        let wide = w.div_ceil(TILE);
+        let reach = |t: usize, len: usize| {
+            (t * TILE).saturating_sub(AROUND)..((t + 1) * TILE + AROUND).min(len)
+        };
+        let (ends, picks) = (reach(tile % wide, w), reach(tile / wide, h));
+        // Each thread points at another of its layer, or at itself.
+        layer.clear();
+        layer.extend(0..ends.len() + picks.len());
+        fn find(layer: &mut [usize], mut i: usize) -> usize {
+            while layer[i] != i {
+                layer[i] = layer[layer[i]];
+                i = layer[i];
+            }
+            i
+        }
+        let pick = |p: usize| ends.len() + p - picks.start;
+        for p in picks.clone() {
+            for e in ends.clone().filter(|e| tied(*e, p)) {
+                let a = find(&mut layer, e - ends.start);
+                let b = find(&mut layer, pick(p));
+                layer[a] = b;
+            }
+        }
+        for i in 0..layer.len() {
+            layer[i] = find(&mut layer, i);
+        }
+        // Layers are groups of threads, nearly all in plain weave with their own.
+        // Satin and twill can look like several layers, but with loose ones.
+        let mut own = vec![(0, 0); layer.len()];
+        for p in picks.clone() {
+            let l = layer[pick(p)];
+            for e in ends.clone().filter(|e| layer[*e - ends.start] == l) {
+                own[l].0 += usize::from(tied(e, p));
+                own[l].1 += 1;
+            }
+        }
+        let cloth = |i: usize| {
+            let (tied, all) = own[layer[i]];
+            all >= 4 && tied * 4 >= all * 3
+        };
+        // Layers trade faces. If none does, they lock each other in place.
+        let mut faces = [0, 0];
+        for p in picks.clone() {
+            for e in ends.clone() {
+                if layer[e - ends.start] != layer[pick(p)] {
+                    faces[usize::from(c.up(e, p))] += 1;
+                }
+            }
+        }
+        if faces[0].min(faces[1]) * 5 < faces[0].max(faces[1]) {
+            continue;
+        }
+        let grouped = |i: usize, len: usize, first: usize, t: usize| {
+            [t.wrapping_sub(1), t + 1].map(|o| {
+                let same = (first..first + len).contains(&o)
+                    && layer[if o > t { i + 1 } else { i - 1 }] == layer[i];
+                same.then_some(o)
+            })
+        };
+        let cells = |t: usize, len: usize| t * TILE..((t + 1) * TILE).min(len);
+        for p in cells(tile / wide, h) {
+            for e in cells(tile % wide, w) {
+                let (a, b) = (e - ends.start, pick(p));
+                let up = c.up(e, p);
+                let beside = grouped(a, ends.len(), ends.start, e);
+                let along = grouped(b, picks.len(), picks.start, p);
+                free[c.at(e, p)] = layer[a] != layer[b]
+                    && cloth(a)
+                    && cloth(b)
+                    && beside.into_iter().flatten().any(|f| {
+                        along
+                            .into_iter()
+                            .flatten()
+                            .any(|q| c.up(f, p) == up && c.up(e, q) == up && c.up(f, q) == up)
+                    });
+            }
+        }
+    }
+    free
+}
+
+/// Springs along a line: between two points, how long, and how strong.
+#[derive(Default)]
+struct Springs(BTreeMap<(usize, usize), (f32, f32)>);
+
+impl Springs {
+    fn add(&mut self, a: usize, b: usize, length: f32, strength: f32) {
+        let s = self.0.entry((a, b)).or_default();
+        s.0 += strength * length;
+        s.1 += strength;
+    }
+
+    /// Where `n` points come to rest, by conjugate gradients.
+    fn rest(&self, n: usize) -> Vec<f32> {
+        let apply = |x: &[f64]| {
+            let mut out = vec![0.0; n];
+            for ((a, b), (_, k)) in &self.0 {
+                let d = f64::from(*k) * (x[*b] - x[*a]);
+                out[*a] -= d;
+                out[*b] += d;
+            }
+            out
+        };
+        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+        let mut x: Vec<f64> = (0..n).map(|i| i as f64).collect();
+        let mut r = apply(&x);
+        r.iter_mut().for_each(|v| *v = -*v);
+        for ((a, b), (pull, _)) in &self.0 {
+            r[*a] -= f64::from(*pull);
+            r[*b] += f64::from(*pull);
+        }
+        let mut d = r.clone();
+        let mut left = dot(&r, &r);
+        let enough = left * 1e-14;
+        for _ in 0..4 * n {
+            if left <= enough.max(1e-12) {
+                break;
+            }
+            let q = apply(&d);
+            let step = left / dot(&d, &q);
+            for i in 0..n {
+                x[i] += step * d[i];
+                r[i] -= step * q[i];
+            }
+            let now = dot(&r, &r);
+            for i in 0..n {
+                d[i] = r[i] + now / left * d[i];
+            }
+            left = now;
+        }
+        let mean = x.iter().sum::<f64>() / n.max(1) as f64;
+        x.iter().map(|v| (v - mean) as f32).collect()
+    }
+}
+
 /// Works out where each crossing settles after washing, a little at a time.
 pub struct Settling {
     cloth: Cloth,
     colors: Vec<[u8; 4]>,
-    at: Vec<[f32; 2]>,
-    pull: Vec<[f32; 2]>,
+    free: Vec<bool>,
+    /// Steps in the passage each step of the warp, then the weft, is part of.
+    steps: [Vec<u16>; 2],
+    /// The warp at each crossing, then the weft. Down is positive. They are
+    /// the same place wherever a crossing is not free.
+    at: Vec<V3>,
+    pull: Vec<V3>,
     left: usize,
 }
 
@@ -81,15 +251,59 @@ fn rest(held: bool) -> f32 {
     if held { APART } else { CLOSE }
 }
 
-/// Places for `n` threads, each `gap` from the one before, around zero.
-fn spaced(n: usize, gap: impl Fn(usize) -> f32) -> Vec<f32> {
-    let mut out = vec![0.0; n];
-    for i in 1..n {
-        out[i] = out[i - 1] + gap(i - 1);
+/// Length and strength of each step of a thread that passes `steps` long free
+/// of those it floats past. It draws its ends together until they touch. Longer
+/// ones have more give.
+fn passing(steps: usize) -> (f32, f32) {
+    let n = steps as f32;
+    (APART / n, PULL * (7.0 / n).powi(2).min(1.0))
+}
+
+/// How many steps each step of a thread is part of, between crossings where it
+/// is tied.
+fn passages(len: usize, free: impl Fn(usize) -> bool) -> Vec<u16> {
+    let mut out = vec![1; len.saturating_sub(1)];
+    let mut start = 0;
+    for i in 1..len {
+        if !free(i) || i + 1 == len {
+            out[start..i].fill((i - start).min(usize::from(u16::MAX)) as u16);
+            start = i;
+        }
     }
-    let mean = out.iter().sum::<f32>() / n.max(1) as f32;
-    out.iter_mut().for_each(|v| *v -= mean);
     out
+}
+
+/// Where one set of threads would lie if every one of them stayed straight.
+fn straight(
+    n: usize,
+    across: usize,
+    up: impl Fn(usize, usize) -> bool,
+    free: impl Fn(usize, usize) -> bool,
+) -> Vec<f32> {
+    let mut springs = Springs::default();
+    for t in 0..across {
+        let mut last = None;
+        for i in 0..n {
+            if free(i, t) {
+                continue;
+            }
+            if let Some(from) = last {
+                let steps = i - from;
+                if steps == 1 {
+                    springs.add(from, i, rest(up(from, t) != up(i, t)), PULL);
+                } else {
+                    let (length, strength) = passing(steps);
+                    springs.add(from, i, length * steps as f32, strength / steps as f32);
+                    for k in from + 1..i {
+                        springs.add(from, k, 0.0, FOLLOW / 16.0);
+                        springs.add(k, i, 0.0, FOLLOW / 16.0);
+                    }
+                }
+            }
+            last = Some(i);
+        }
+    }
+    springs.rest(n)
 }
 
 impl Settling {
@@ -119,27 +333,36 @@ impl Settling {
 
     fn of(c: Cloth, colors: Vec<[u8; 4]>) -> Self {
         let (w, h) = (c.ends, c.picks);
+        let free = free(&c);
         // The pulls act only between neighbors, so a change in overall size
-        // would take forever to cross a large cloth. On average, though, each
-        // gap must end up at the average of its rests, so start there.
-        let x = spaced(w, |e| {
-            (0..h)
-                .map(|p| rest(c.up(e, p) != c.up(e + 1, p)))
-                .sum::<f32>()
-                / h as f32
-        });
-        let y = spaced(h, |p| {
-            (0..w)
-                .map(|e| rest(c.up(e, p) != c.up(e, p + 1)))
-                .sum::<f32>()
-                / w as f32
-        });
-        let at: Vec<_> = (0..w * h).map(|k| [x[k % w], y[k / w]]).collect();
+        // would take forever to cross a large cloth. Start from the best that
+        // straight threads can do, which leaves only local changes.
+        let x = straight(w, h, |e, p| c.up(e, p), |e, p| free[c.at(e, p)]);
+        let y = straight(h, w, |p, e| c.up(e, p), |p, e| free[c.at(e, p)]);
+        let mut steps = [vec![1; w * h], vec![1; w * h]];
+        for e in 0..w {
+            for (p, n) in passages(h, |p| free[c.at(e, p)]).into_iter().enumerate() {
+                steps[0][c.at(e, p)] = n;
+            }
+        }
+        for p in 0..h {
+            for (e, n) in passages(w, |e| free[c.at(e, p)]).into_iter().enumerate() {
+                steps[1][c.at(e, p)] = n;
+            }
+        }
+        let at: Vec<V3> = (0..2 * w * h)
+            .map(|k| {
+                let k = k % (w * h);
+                [x[k % w], y[k / w], 0.0]
+            })
+            .collect();
         Self {
-            pull: vec![[0.0; 2]; at.len()],
+            pull: vec![[0.0; 3]; at.len()],
             at,
             cloth: c,
             colors,
+            free,
+            steps,
             left: PASSES,
         }
     }
@@ -154,32 +377,63 @@ impl Settling {
             return;
         };
         self.left = left;
-        let (c, at, pull) = (&self.cloth, &mut self.at, &mut self.pull);
+        let (c, at, pull, free) = (&self.cloth, &mut self.at, &mut self.pull, &self.free);
         let (w, h) = (c.ends, c.picks);
-        pull.fill([0.0; 2]);
-        let mut link = |a: usize, b: usize, axis: usize, length: f32| {
+        let (n, steps) = (w * h, &self.steps);
+        pull.fill([0.0; 3]);
+        let mut link = |a: usize, b: usize, axis: usize, (length, pull_by): (f32, f32)| {
             // Along the thread: keep the distance. Across it: stay smooth.
-            let along = 0.22 * (at[b][axis] - at[a][axis] - length);
+            let along = pull_by * (at[b][axis] - at[a][axis] - length);
             let across = 0.05 * (at[b][1 - axis] - at[a][1 - axis]);
+            let out = 0.12 * (at[b][2] - at[a][2]);
             pull[a][axis] += along;
             pull[a][1 - axis] += across;
+            pull[a][2] += out;
             pull[b][axis] -= along;
             pull[b][1 - axis] -= across;
+            pull[b][2] -= out;
         };
         for p in 0..h {
             for e in 0..w {
                 let k = c.at(e, p);
                 if e + 1 < w {
-                    link(k, k + 1, 0, rest(c.up[k] != c.up[k + 1]));
+                    let spring = match steps[1][k] {
+                        1 => (rest(c.up[k] != c.up[k + 1]), PULL),
+                        n => passing(n.into()),
+                    };
+                    link(n + k, n + k + 1, 0, spring);
                 }
                 if p + 1 < h {
-                    link(k, k + w, 1, rest(c.up[k] != c.up[k + w]));
+                    let spring = match steps[0][k] {
+                        1 => (rest(c.up[k] != c.up[k + w]), PULL),
+                        n => passing(n.into()),
+                    };
+                    link(k, k + w, 1, spring);
                 }
             }
         }
-        for (a, d) in at.iter_mut().zip(pull) {
-            a[0] += d[0];
-            a[1] += d[1];
+        for k in 0..n {
+            let (mut a, mut b) = (pull[k], pull[n + k]);
+            if free[k] {
+                for axis in 0..2 {
+                    let d = FOLLOW * (at[n + k][axis] - at[k][axis]);
+                    a[axis] += d;
+                    b[axis] -= d;
+                }
+                let side = if c.up[k] { LAYER } else { -LAYER };
+                let d = 0.12 * (at[n + k][2] + side - at[k][2]);
+                a[2] += d;
+                b[2] -= d;
+            } else {
+                for axis in 0..3 {
+                    a[axis] += b[axis];
+                }
+                b = a;
+            }
+            for axis in 0..3 {
+                at[k][axis] += a[axis];
+                at[n + k][axis] += b[axis];
+            }
         }
     }
 
@@ -187,23 +441,40 @@ impl Settling {
     pub fn threads(&self) -> Threads {
         let c = &self.cloth;
         let (w, h) = (c.ends, c.picks);
-        let warp_floats: Vec<_> = (0..w).map(|e| floats(h, |p| c.up(e, p))).collect();
-        let weft_floats: Vec<_> = (0..h).map(|p| floats(w, |e| c.up(e, p))).collect();
+        // Floats between layers are placed already, and would count twice.
+        let settled = |run: Vec<(usize, f32)>, free: &dyn Fn(usize) -> bool| {
+            let mut run = run;
+            let mut i = 0;
+            while i < run.len() {
+                let n = run[i].0;
+                if (i..i + n).any(free) {
+                    run[i..i + n].iter_mut().for_each(|r| r.0 = 1);
+                }
+                i += n;
+            }
+            run
+        };
+        let warp_floats: Vec<_> = (0..w)
+            .map(|e| settled(floats(h, |p| c.up(e, p)), &|p| self.free[c.at(e, p)]))
+            .collect();
+        let weft_floats: Vec<_> = (0..h)
+            .map(|p| settled(floats(w, |e| c.up(e, p)), &|e| self.free[c.at(e, p)]))
+            .collect();
         let relief = relief(c, &warp_floats, &weft_floats);
         let arch = |(n, at): (usize, f32)| {
             0.11 * (n.min(9) as f32 - 1.0) * (at * std::f32::consts::PI).sin()
         };
-        let washed = (0..w * h)
-            .map(|k| {
+        let washed = (0..2 * w * h)
+            .map(|i| {
+                let k = i % (w * h);
                 let (e, p) = (k % w, k / w);
                 let side = if c.up[k] { 1.0 } else { -1.0 };
-                let [x, y] = self.at[k];
-                [
-                    x,
-                    -y,
-                    side * arch(warp_floats[e][p]) + relief[k],
-                    -side * arch(weft_floats[p][e]) + relief[k],
-                ]
+                let bow = match i < w * h {
+                    true => side * arch(warp_floats[e][p]),
+                    false => -side * arch(weft_floats[p][e]),
+                };
+                let [x, y, z] = self.at[i];
+                [x, -y, z + bow + relief[k], 0.0]
             })
             .collect();
         Threads {
@@ -254,11 +525,12 @@ mod tests {
     use super::*;
     use crate::structures;
 
-    fn settle(c: Cloth) -> Vec<[f32; 2]> {
+    fn settle(c: Cloth) -> Vec<V3> {
         let mut s = Settling::of(c, Vec::new());
         while !s.done() {
             s.step();
         }
+        s.at.truncate(s.cloth.up.len());
         s.at
     }
 
@@ -306,7 +578,7 @@ mod tests {
             }
             let t = t.threads();
             assert_eq!((t.ends, t.picks, t.colors.len()), (24, 20, 44));
-            assert_eq!((t.up.len(), t.washed.len()), (480, 480));
+            assert_eq!((t.up.len(), t.washed.len()), (480, 960));
             assert!(t.washed.iter().flatten().all(|x| x.is_finite()), "{}", s.id);
         }
     }
@@ -336,5 +608,69 @@ mod tests {
         // The middle as much as the sides.
         assert!((width(140, 156) - width(12, 28)).abs() < 0.02);
         assert!(width(140, 156) < 0.95);
+    }
+
+    #[test]
+    fn only_layered_weaves_come_apart() {
+        for (id, layered) in [
+            ("ddw-4", true),
+            ("ddw-8", true),
+            ("ddw-8-two-wide", true),
+            ("ddw-16-twill", true),
+            ("plain", false),
+            ("basket-3", false),
+            ("rosepath", false),
+            ("satin-8", false),
+            ("waffle-8", false),
+            ("waffle-16", false),
+            ("canvas-4", false),
+        ] {
+            let n = free(&cloth(id, 60)).iter().filter(|f| **f).count();
+            assert_eq!(n > 1200, layered, "{id} {n}");
+            assert!(layered || n == 0, "{id} {n}");
+        }
+    }
+
+    /// Three layers as in a woolen throw: a ground of sixes closes over a
+    /// hidden patch of red on one face and of white on the other.
+    fn three_layers(n: usize) -> Cloth {
+        let layer = |i: usize| match i % 22 {
+            0..6 => (0, i % 22), // red
+            12..16 => (2, i % 22 - 12),
+            k => (1, k % 2),
+        };
+        let up = (0..n * n)
+            .map(|k| {
+                let ((a, i), (b, j)) = (layer(k % n), layer(k / n));
+                match (a, b) {
+                    (a, b) if a == b => (i + j) % 2 == 0,
+                    (0, 1) | (1, 2) | (2, 0) => true,
+                    _ => false,
+                }
+            })
+            .collect();
+        Cloth {
+            ends: n,
+            picks: n,
+            up,
+        }
+    }
+
+    #[test]
+    fn the_ground_closes_over_hidden_patches() {
+        let n = 154;
+        let at = settle(three_layers(n));
+        // Along a row through the ground, the last end before a patch and the
+        // first after it, for red and white patches in the middle.
+        let row = (66 + 8) * n;
+        for (a, b) in [(65, 72), (77, 82)] {
+            let gap = at[row + b][0] - at[row + a][0];
+            assert!((0.4..1.8).contains(&gap), "{a} {b} {gap}");
+        }
+        // The patch keeps its size, so it ends up behind the ground.
+        let patch = 69 * n;
+        assert!(at[patch + 71][0] - at[patch + 66][0] > 3.0);
+        // Hidden: red and ground lie at different depths there.
+        assert!((at[patch + 69][2] - at[row + 74][2]).abs() > 0.5);
     }
 }

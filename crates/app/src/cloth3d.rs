@@ -17,8 +17,8 @@ use weftover_core::{Axis, Draft};
 /// Longest side of the picture that stands in for too much yarn.
 const PICTURE: usize = 2048;
 const WASH_SECONDS: f32 = 2.5;
-/// Time per frame spent working out how the cloth settles.
-const WORK: Duration = Duration::from_millis(10);
+/// Least and most time per frame spent working out how the cloth settles.
+const WORK: [f32; 2] = [0.01, 0.1];
 /// Threads each way when there is nothing better to show.
 const DETAIL: usize = 48;
 
@@ -86,10 +86,10 @@ impl Piece {
     }
 
     /// Works on it for a moment.
-    fn work(&mut self) {
+    fn work(&mut self, time: Duration) {
         let Some(s) = &mut self.settling else { return };
         let start = Instant::now();
-        while !s.done() && start.elapsed() < WORK {
+        while !s.done() && start.elapsed() < time {
             s.step();
         }
         if s.done() {
@@ -158,13 +158,16 @@ impl Cloth3d {
         self.parts[usize::from(self.whole)].as_ref()
     }
 
-    fn prepare(&mut self) {
+    /// `frame` is how long the last frame took, in seconds.
+    fn prepare(&mut self, frame: f32) {
         let d = &self.draft;
         let piece = self.parts[usize::from(self.whole)].get_or_insert_with(|| match self.whole {
             true => Piece::new(d, 0..d.warp.len(), 0..d.weft.len()),
             false => Piece::new(d, self.part.ends.clone(), self.part.picks.clone()),
         });
-        piece.work();
+        // Where drawing is slow anyway, a longer pause goes unnoticed.
+        let time = (frame / 2.0).clamp(WORK[0], WORK[1]);
+        piece.work(Duration::from_secs_f32(time));
         // The longer side is 2 units, whatever the thread count.
         let long = piece.size[0].max(piece.size[1]);
         let size = piece.size.map(|s| s / long * 2.0);
@@ -426,7 +429,7 @@ fn cloth_canvas(ui: &mut egui::Ui, c: &mut Cloth3d, counter: &mut u64) {
     }
 
     let old = c.version;
-    c.prepare();
+    c.prepare(ui.input(|i| i.unstable_dt));
     // Versions are counted across views, which share one scene.
     if c.version != old {
         *counter += 1;

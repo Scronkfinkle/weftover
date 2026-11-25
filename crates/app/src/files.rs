@@ -1,5 +1,10 @@
 #[cfg(not(target_arch = "wasm32"))]
-use std::{fs, io::Write, path::Path};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
 use weftover_core::render::Image;
 
 /// Writes beside the target and renames over it, so a crash or full disk
@@ -38,6 +43,42 @@ pub fn encode_png(image: &Image) -> Result<Vec<u8>, String> {
         .and_then(|mut w| w.write_image_data(&image.rgb))
         .map_err(|e| format!("Could not make the image: {e}"))?;
     Ok(out)
+}
+
+/// File dialogs report trouble only to the log, so that is listened to.
+#[cfg(not(target_arch = "wasm32"))]
+struct Listener;
+
+#[cfg(not(target_arch = "wasm32"))]
+static DIALOG_FAILED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl log::Log for Listener {
+    fn enabled(&self, m: &log::Metadata<'_>) -> bool {
+        m.level() == log::Level::Error && m.target().starts_with("rfd")
+    }
+
+    fn log(&self, r: &log::Record<'_>) {
+        // The last resort, so by then nothing has opened.
+        if self.enabled(r.metadata()) && r.args().to_string().contains("with zenity") {
+            DIALOG_FAILED.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn listen_for_dialogs() {
+    if log::set_logger(&Listener).is_ok() {
+        log::set_max_level(log::LevelFilter::Error);
+    }
+}
+
+/// Whether a file dialog has failed to open since this was last asked.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn dialog_failed() -> bool {
+    DIALOG_FAILED.swap(false, Ordering::Relaxed)
 }
 
 #[cfg(test)]

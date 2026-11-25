@@ -312,6 +312,17 @@ impl App {
         }
     }
 
+    /// Says so if that was because the dialog never opened.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn no_file_chosen(&mut self) {
+        if files::dialog_failed() {
+            self.error(
+                "The window for choosing files could not open on this computer. \
+                 You can drop a file onto Weftover to open it.",
+            );
+        }
+    }
+
     /// Returns whether the draft was saved.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn save(&mut self, ask: bool) -> bool {
@@ -327,6 +338,7 @@ impl App {
                 // Adding an extension here would bypass the dialog's
                 // overwrite question, so the chosen name is used as it is.
                 let Some(path) = dialog.save_file() else {
+                    self.no_file_chosen();
                     return false;
                 };
                 path
@@ -393,6 +405,7 @@ impl App {
                 .add_filter("PNG image", &["png"])
                 .set_file_name(name);
             let Some(path) = dialog.save_file() else {
+                self.no_file_chosen();
                 return;
             };
             draw().and_then(|b| files::save_atomic(&path, &b))
@@ -424,8 +437,9 @@ impl App {
                 if let Some(dir) = self.path.as_ref().and_then(|p| p.parent()) {
                     dialog = dialog.set_directory(dir);
                 }
-                if let Some(p) = dialog.pick_file() {
-                    self.open(&p);
+                match dialog.pick_file() {
+                    Some(p) => self.open(&p),
+                    None => self.no_file_chosen(),
                 }
             }
             Leave::OpenPath(p) => self.open(&p),

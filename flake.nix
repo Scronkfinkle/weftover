@@ -9,7 +9,7 @@
       systems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
       eachSystem = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
-      # winit and glow load these at run time, so they are never linked.
+      # winit, glow and rfd load these at run time, so they are never linked.
       runtimeLibs = pkgs: lib.optionals pkgs.stdenv.hostPlatform.isLinux (with pkgs; [
         libGL
         libxkbcommon
@@ -19,6 +19,7 @@
         libxi
         libxrandr
         libxcb
+        dbus.lib # file dialogs
       ]);
       # The browser version needs exactly the wasm-bindgen that Cargo.lock has.
       wasmBindgen = pkgs: pkgs.buildWasmBindgenCli rec {

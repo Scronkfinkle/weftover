@@ -38,6 +38,7 @@ fn main() {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    files::listen_for_dialogs();
     let path = std::env::args_os().nth(1).map(Into::into);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

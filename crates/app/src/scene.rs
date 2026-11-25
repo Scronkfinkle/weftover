@@ -101,10 +101,11 @@ void along(bool warp, int thread, int i, int crossings, out vec3 loom, out vec3 
     ivec2 k = place(e.y * ends + e.x);
     float side = texelFetch(u_up, k, 0).r > 0.5 ? 1.0 : -1.0;
     float lift = warp ? side * u_yarn.y * 0.5 : -side * u_yarn.x * 0.5;
-    vec4 w = texelFetch(u_washed, k, 0);
+    int cells = ends * int(u_threads.y);
+    vec3 w = texelFetch(u_washed, place(e.y * ends + e.x + (warp ? 0 : cells)), 0).xyz;
     vec2 c = vec2(e) - (u_threads - 1.0) * 0.5;
     loom = vec3(c.x, -c.y, lift);
-    washed = vec3(w.xy, lift + (warp ? w.z : w.w));
+    washed = vec3(w.xy, lift + w.z);
     float past = i < 2 ? float(2 - i) : i > crossings + 1 ? -float(i - crossings - 1) : 0.0;
     vec2 outward = (warp ? vec2(0.0, 1.0) : vec2(-1.0, 0.0)) * past * 0.8;
     float fall = 1.0 - abs(past) / 3.0;

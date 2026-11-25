@@ -430,14 +430,20 @@ fn a_selection_can_be_kept_and_placed_again() {
 #[test]
 fn the_3d_view_opens_and_closes() {
     let mut h = harness();
+    h.state_mut().ed.selection = Selection {
+        warp: Some(4..20),
+        weft: Some(2..30),
+    };
     h.key_press(Key::Num4);
     h.run_steps(3);
     assert_eq!(h.state().places, [Place::Cloth]);
+    h.get_by_label("Ends 5–20, picks 3–30");
     for label in [
         "Whole cloth",
+        "Back on the loom",
         "Hang",
         "Drape",
-        "Close up",
+        "Selection",
         "Turn over",
         "Flat",
     ] {

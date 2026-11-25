@@ -3,7 +3,7 @@
 use eframe::egui_glow;
 use eframe::glow::{self, HasContext};
 use std::sync::Arc;
-use weftover_core::yarn::{Mesh, Vertex};
+use weftover_core::yarn::{Threads, Yarn};
 
 /// A flat picture of the cloth to lay on the sheet.
 pub struct Picture {
@@ -14,7 +14,7 @@ pub struct Picture {
 }
 
 pub enum Cloth {
-    Yarn(Arc<Mesh>),
+    Yarn(Arc<Threads>),
     Picture(Arc<Picture>),
 }
 
@@ -30,9 +30,12 @@ pub struct Frame {
     pub size: [f32; 2],
     /// 0 on the loom, 1 washed.
     pub wash: f32,
+    pub yarn: Yarn,
     pub yaw: f32,
     pub pitch: f32,
     pub distance: f32,
+    /// How far the view is slid, right and up.
+    pub slide: [f32; 2],
     pub background: [f32; 3],
 }
 
@@ -48,6 +51,7 @@ struct Shape {
     array: glow::VertexArray,
     buffers: [glow::Buffer; 2],
     count: i32,
+    copies: i32,
 }
 
 #[derive(Default)]
@@ -56,22 +60,22 @@ pub struct Scene {
     sheet: Option<glow::Texture>,
     target: Option<Target>,
     shape: Option<Shape>,
-    faces: Vec<glow::Texture>,
+    /// Both faces of a picture, or the places, sides and colors of threads.
+    textures: Vec<glow::Texture>,
     blank: Option<glow::VertexArray>,
     version: Option<u64>,
     pub error: Option<String>,
 }
 
 const VERTEX: &str = r#"
-layout(location = 0) in vec3 a_loom;
-layout(location = 1) in vec3 a_loom_normal;
-layout(location = 2) in vec3 a_washed;
-layout(location = 3) in vec3 a_washed_normal;
-layout(location = 4) in vec3 a_color;
-layout(location = 5) in float a_shade;
-layout(location = 6) in float a_twist;
+layout(location = 0) in vec2 a_at;
 uniform sampler2D u_sheet;
+uniform highp sampler2D u_washed;
+uniform sampler2D u_up;
+uniform sampler2D u_colors;
+// Ends and picks, or 1 and 1 for a picture.
 uniform vec2 u_threads;
+uniform vec2 u_yarn;
 uniform vec2 u_size;
 uniform float u_wash;
 uniform mat4 u_camera;
@@ -85,10 +89,75 @@ out float v_twist;
 
 vec3 point(ivec2 c) { return texelFetch(u_sheet, c, 0).xyz; }
 
+const int ROW = 2048;
+ivec2 place(int k) { return ivec2(k % ROW, k / ROW); }
+
+// Point `i` of a thread, with two loose ends past each edge, on the loom and
+// after washing.
+void along(bool warp, int thread, int i, int crossings, out vec3 loom, out vec3 washed) {
+    int at = clamp(i - 2, 0, crossings - 1);
+    int ends = int(u_threads.x);
+    ivec2 e = warp ? ivec2(thread, at) : ivec2(at, thread);
+    ivec2 k = place(e.y * ends + e.x);
+    float side = texelFetch(u_up, k, 0).r > 0.5 ? 1.0 : -1.0;
+    float lift = warp ? side * u_yarn.y * 0.5 : -side * u_yarn.x * 0.5;
+    vec4 w = texelFetch(u_washed, k, 0);
+    vec2 c = vec2(e) - (u_threads - 1.0) * 0.5;
+    loom = vec3(c.x, -c.y, lift);
+    washed = vec3(w.xy, lift + (warp ? w.z : w.w));
+    float past = i < 2 ? float(2 - i) : i > crossings + 1 ? -float(i - crossings - 1) : 0.0;
+    vec2 outward = (warp ? vec2(0.0, 1.0) : vec2(-1.0, 0.0)) * past * 0.8;
+    float fall = 1.0 - abs(past) / 3.0;
+    loom = vec3(loom.xy + outward, loom.z * fall);
+    washed = vec3(washed.xy + outward, washed.z * fall);
+}
+
+void curve(vec3 a, vec3 b, vec3 c, vec3 d, float t, out vec3 p, out vec3 slope) {
+    vec3 m0 = (c - a) * 0.5, m1 = (d - b) * 0.5;
+    float t2 = t * t, t3 = t2 * t;
+    p = (2.0*t3 - 3.0*t2 + 1.0)*b + (t3 - 2.0*t2 + t)*m0 + (3.0*t2 - 2.0*t3)*c + (t3 - t2)*m1;
+    slope = (6.0*t2 - 6.0*t)*(b - c) + (3.0*t2 - 4.0*t + 1.0)*m0 + (3.0*t2 - 2.0*t)*m1;
+}
+
+vec3 around(vec3 slope, float angle) {
+    vec3 ahead = normalize(slope);
+    vec3 side = normalize(cross(ahead, vec3(0.0, 0.0, 1.0)));
+    return side * cos(angle) + cross(side, ahead) * sin(angle);
+}
+
 void main() {
-    vec3 p = mix(a_loom, a_washed, u_wash);
-    vec3 n = normalize(mix(a_loom_normal, a_washed_normal, u_wash));
-    vec2 uv = u_flat ? a_loom.xy : vec2(0.5 + p.x / u_threads.x, 0.5 - p.y / u_threads.y);
+    vec3 p = vec3(0.0), n = vec3(0.0, 0.0, 1.0);
+    v_color = vec3(1.0);
+    v_shade = 1.0;
+    v_twist = 0.0;
+    if (!u_flat) {
+        int ends = int(u_threads.x), picks = int(u_threads.y);
+        int first = ends * (picks + 3);
+        bool warp = gl_InstanceID < first;
+        int crossings = warp ? picks : ends;
+        int id = warp ? gl_InstanceID : gl_InstanceID - first;
+        int thread = id / (crossings + 3), i = id % (crossings + 3);
+        vec3 l[4], w[4];
+        for (int k = 0; k < 4; k++)
+            along(warp, thread, clamp(i + k - 1, 0, crossings + 3), crossings, l[k], w[k]);
+        vec3 p0, p1, s0, s1;
+        curve(l[0], l[1], l[2], l[3], a_at.x, p0, s0);
+        curve(w[0], w[1], w[2], w[3], a_at.x, p1, s1);
+        float angle = a_at.y * 6.2831853;
+        float radius = (warp ? u_yarn.x : u_yarn.y) * 0.5;
+        vec3 n0 = around(s0, angle), n1 = around(s1, angle);
+        p0 += n0 * radius;
+        // Yarn plumps up in the wash.
+        p1 += n1 * radius * 1.14;
+        p = mix(p0, p1, u_wash);
+        n = normalize(mix(n0, n1, u_wash));
+        int color = warp ? thread : ends + thread;
+        v_color = pow(texelFetch(u_colors, place(color), 0).rgb, vec3(2.2));
+        // The middle of the cloth sees little light.
+        v_shade = 0.45 + 0.55 * min(abs(p0.z) / (2.2 * radius), 1.0);
+        v_twist = float(i) + a_at.x + a_at.y;
+    }
+    vec2 uv = u_flat ? a_at : vec2(0.5 + p.x / u_threads.x, 0.5 - p.y / u_threads.y);
     ivec2 grid = textureSize(u_sheet, 0);
     vec2 g = uv * vec2(grid - 1);
     ivec2 c = clamp(ivec2(floor(g)), ivec2(0), grid - 2);
@@ -109,9 +178,6 @@ void main() {
     float scale = u_size.x / max(u_threads.x, 1.0);
     if (!u_flat) world += out_of * p.z * scale;
     v_normal = u_flat ? out_of : right * n.x + up * n.y + out_of * n.z;
-    v_color = a_color;
-    v_shade = u_flat ? 1.0 : a_shade;
-    v_twist = a_twist;
     v_uv = uv;
     v_at = world;
     gl_Position = u_camera * vec4(world, 1.0);
@@ -194,8 +260,22 @@ fn camera(f: &Frame, aspect: f32) -> (M4, [f32; 3]) {
     let up = [-sy * sp, cp, -cy * sp];
     let d = f.distance;
     let view = [
-        right[0], up[0], back[0], 0.0, right[1], up[1], back[1], 0.0, right[2], up[2], back[2],
-        0.0, 0.0, 0.0, -d, 1.0,
+        right[0],
+        up[0],
+        back[0],
+        0.0,
+        right[1],
+        up[1],
+        back[1],
+        0.0,
+        right[2],
+        up[2],
+        back[2],
+        0.0,
+        -f.slide[0],
+        -f.slide[1],
+        -d,
+        1.0,
     ];
     // Keep the cloth in view in tall windows too.
     let zoom = 1.0 / (0.36f32).tan() * aspect.min(1.0);
@@ -206,7 +286,10 @@ fn camera(f: &Frame, aspect: f32) -> (M4, [f32; 3]) {
     lens[10] = (far + near) / (near - far);
     lens[11] = -1.0;
     lens[14] = 2.0 * far * near / (near - far);
-    (mul(&lens, &view), [back[0] * d, back[1] * d, back[2] * d])
+    (
+        mul(&lens, &view),
+        std::array::from_fn(|i| back[i] * d + right[i] * f.slide[0] + up[i] * f.slide[1]),
+    )
 }
 
 unsafe fn program(gl: &glow::Context, sources: [&str; 2]) -> Result<glow::Program, String> {
@@ -240,8 +323,8 @@ unsafe fn program(gl: &glow::Context, sources: [&str; 2]) -> Result<glow::Progra
 
 /// Vertices and indices as the bytes the graphics card reads.
 fn bytes<T: Copy>(items: &[T]) -> &[u8] {
-    // SAFETY: used only with `f32`, `u32` and `Vertex`, a `repr(C)` struct of
-    // `f32`, none of which have padding.
+    // SAFETY: used only with `f32`, `u32`, `u8` and arrays of them, which have
+    // no padding.
     unsafe { std::slice::from_raw_parts(items.as_ptr().cast(), size_of_val(items)) }
 }
 
@@ -357,23 +440,34 @@ impl Scene {
             let at = |name: &str| gl.get_uniform_location(cloth, name);
             let (matrix, eye) = camera(f, size.0 as f32 / size.1 as f32);
             let (flat, threads) = match &f.cloth {
-                Cloth::Yarn(m) => (0, m.size),
+                Cloth::Yarn(m) => (0, [m.ends as f32, m.picks as f32]),
                 Cloth::Picture(_) => (1, [1.0, 1.0]),
             };
             gl.uniform_matrix_4_f32_slice(at("u_camera").as_ref(), false, &matrix);
             gl.uniform_3_f32(at("u_eye").as_ref(), eye[0], eye[1], eye[2]);
             gl.uniform_2_f32(at("u_threads").as_ref(), threads[0], threads[1]);
             gl.uniform_2_f32(at("u_size").as_ref(), f.size[0], f.size[1]);
+            gl.uniform_2_f32(at("u_yarn").as_ref(), f.yarn.warp, f.yarn.weft);
             gl.uniform_1_f32(at("u_wash").as_ref(), f.wash);
             gl.uniform_1_i32(at("u_flat").as_ref(), flat);
             gl.uniform_1_i32(at("u_sheet").as_ref(), 0);
-            for (i, name) in ["u_front", "u_back"].into_iter().enumerate() {
+            // Units 1 and 2 hold a picture, 3 to 5 threads.
+            let names = ["u_front", "u_back", "u_washed", "u_up", "u_colors"];
+            let first = if flat == 1 { 0 } else { 2 };
+            for (i, name) in names.into_iter().enumerate() {
                 gl.uniform_1_i32(at(name).as_ref(), i as i32 + 1);
                 gl.active_texture(glow::TEXTURE1 + i as u32);
-                gl.bind_texture(glow::TEXTURE_2D, self.faces.get(i).copied());
+                let t = i.checked_sub(first).and_then(|i| self.textures.get(i));
+                gl.bind_texture(glow::TEXTURE_2D, t.copied());
             }
             gl.bind_vertex_array(Some(shape.array));
-            gl.draw_elements(glow::TRIANGLES, shape.count, glow::UNSIGNED_INT, 0);
+            gl.draw_elements_instanced(
+                glow::TRIANGLES,
+                shape.count,
+                glow::UNSIGNED_INT,
+                0,
+                shape.copies,
+            );
             gl.bind_vertex_array(None);
             gl.active_texture(glow::TEXTURE0);
 
@@ -415,14 +509,23 @@ impl Scene {
                 gl.delete_vertex_array(s.array);
                 s.buffers.into_iter().for_each(|b| gl.delete_buffer(b));
             }
-            self.faces.drain(..).for_each(|t| gl.delete_texture(t));
+            self.textures.drain(..).for_each(|t| gl.delete_texture(t));
             match &f.cloth {
-                Cloth::Yarn(m) => self.shape = Some(shape(gl, &m.vertices, &m.indices)?),
+                Cloth::Yarn(t) => {
+                    let pieces = t.ends * (t.picks + 3) + t.picks * (t.ends + 3);
+                    let (parts, sides) = detail(pieces);
+                    self.shape = Some(shape(gl, grid(parts, sides), pieces)?);
+                    let colors = (glow::RGBA8, glow::RGBA, glow::UNSIGNED_BYTE);
+                    let places = (glow::RGBA32F, glow::RGBA, glow::FLOAT);
+                    let sides = (glow::R8, glow::RED, glow::UNSIGNED_BYTE);
+                    self.textures.push(list(gl, &t.washed, places)?);
+                    self.textures.push(list(gl, &t.up, sides)?);
+                    self.textures.push(list(gl, &t.colors, colors)?);
+                }
                 Cloth::Picture(p) => {
-                    let (vertices, indices) = plane(160);
-                    self.shape = Some(shape(gl, &vertices, &indices)?);
+                    self.shape = Some(shape(gl, grid(160, 160), 1)?);
                     for face in &p.faces {
-                        self.faces.push(texture(gl, p.width, p.height, face)?);
+                        self.textures.push(texture(gl, p.width, p.height, face)?);
                     }
                 }
             }
@@ -431,52 +534,88 @@ impl Scene {
     }
 }
 
-/// A grid from 0 to 1 both ways, carried in the `loom` field.
-fn plane(n: usize) -> (Vec<Vertex>, Vec<u32>) {
-    let at = |i: usize| i as f32 / n as f32;
-    let vertices = (0..(n + 1) * (n + 1))
-        .map(|k| Vertex {
-            loom: [at(k % (n + 1)), at(k / (n + 1)), 0.0],
-            loom_normal: [0.0, 0.0, 1.0],
-            washed: [0.0; 3],
-            washed_normal: [0.0, 0.0, 1.0],
-            color: [1.0; 3],
-            shade: 1.0,
-            twist: 0.0,
-        })
-        .collect();
-    let row = n as u32 + 1;
-    let indices = (0..n as u32 * n as u32)
-        .flat_map(|q| {
-            let k = q / n as u32 * row + q % n as u32;
-            [k, k + 1, k + row, k + 1, k + row + 1, k + row]
-        })
-        .collect();
-    (vertices, indices)
+/// How finely to draw each piece of yarn, along and around it, so that the
+/// whole stays quick to draw.
+fn detail(pieces: usize) -> (usize, usize) {
+    const VERTICES: usize = 3_200_000;
+    [(3, 7), (2, 5), (1, 4)]
+        .into_iter()
+        .find(|(parts, sides)| pieces * (parts + 1) * (sides + 1) <= VERTICES)
+        .unwrap_or((1, 3))
 }
 
-unsafe fn shape(gl: &glow::Context, v: &[Vertex], i: &[u32]) -> Result<Shape, String> {
+/// A grid from 0 to 1 both ways, as points and triangles.
+fn grid(w: usize, h: usize) -> (Vec<[f32; 2]>, Vec<u32>) {
+    let row = h + 1;
+    let points = (0..(w + 1) * row)
+        .map(|k| [(k / row) as f32 / w as f32, (k % row) as f32 / h as f32])
+        .collect();
+    let triangles = (0..w * h)
+        .flat_map(|q| {
+            let k = q / h * row + q % h;
+            [k, k + 1, k + row, k + 1, k + row + 1, k + row].map(|i| i as u32)
+        })
+        .collect();
+    (points, triangles)
+}
+
+unsafe fn shape(
+    gl: &glow::Context,
+    (points, triangles): (Vec<[f32; 2]>, Vec<u32>),
+    copies: usize,
+) -> Result<Shape, String> {
     unsafe {
         let array = gl.create_vertex_array()?;
         let buffers = [gl.create_buffer()?, gl.create_buffer()?];
         gl.bind_vertex_array(Some(array));
         gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffers[0]));
-        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(v), glow::STATIC_DRAW);
+        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&points), glow::STATIC_DRAW);
         gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(buffers[1]));
-        gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, bytes(i), glow::STATIC_DRAW);
-        let mut offset = 0;
-        for (slot, n) in [3, 3, 3, 3, 3, 1, 1].into_iter().enumerate() {
-            gl.enable_vertex_attrib_array(slot as u32);
-            let stride = size_of::<Vertex>() as i32;
-            gl.vertex_attrib_pointer_f32(slot as u32, n, glow::FLOAT, false, stride, offset);
-            offset += n * 4;
-        }
+        gl.buffer_data_u8_slice(
+            glow::ELEMENT_ARRAY_BUFFER,
+            bytes(&triangles),
+            glow::STATIC_DRAW,
+        );
+        gl.enable_vertex_attrib_array(0);
+        gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 8, 0);
         gl.bind_vertex_array(None);
         Ok(Shape {
             array,
             buffers,
-            count: i.len() as i32,
+            count: triangles.len() as i32,
+            copies: copies as i32,
         })
+    }
+}
+
+/// A list the shader can look things up in, in rows of 2048.
+unsafe fn list<T: Copy + Default>(
+    gl: &glow::Context,
+    items: &[T],
+    (inside, format, kind): (u32, u32, u32),
+) -> Result<glow::Texture, String> {
+    const ROW: usize = 2048;
+    let mut items = items.to_vec();
+    items.resize(items.len().next_multiple_of(ROW), T::default());
+    unsafe {
+        let t = gl.create_texture()?;
+        gl.bind_texture(glow::TEXTURE_2D, Some(t));
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            inside as i32,
+            ROW as i32,
+            (items.len() / ROW) as i32,
+            0,
+            format,
+            kind,
+            glow::PixelUnpackData::Slice(Some(bytes(&items))),
+        );
+        for p in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, p, glow::NEAREST as i32);
+        }
+        Ok(t)
     }
 }
 
@@ -584,7 +723,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vertices_have_no_padding() {
-        assert_eq!(size_of::<Vertex>(), 17 * 4);
+    fn small_cloth_is_fine_and_the_largest_stays_drawable() {
+        assert_eq!(detail(2 * 96 * 99), (3, 7));
+        let (parts, sides) = detail(2 * weftover_core::yarn::MAX_CROSSINGS);
+        assert!((parts + 1) * (sides + 1) <= 8);
+        let (points, triangles) = grid(3, 7);
+        assert_eq!((points.len(), triangles.len()), (32, 126));
+        assert!(triangles.iter().all(|i| (*i as usize) < points.len()));
     }
 }

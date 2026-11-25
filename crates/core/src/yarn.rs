@@ -7,19 +7,15 @@
 //! between those pulls gives waffle its cells, lace its holes and deflected
 //! double weave its curves.
 
-use crate::draft::{Draft, Rgb};
-
-use crate::drape::{V3, cross, sub, unit};
+use crate::draft::Draft;
 use std::ops::Range;
 
-pub const MAX_SIDE: usize = 96;
-const SIDES: usize = 7;
-const PARTS: usize = 3;
+/// More crossings than this are too many to draw as yarn.
+pub const MAX_CROSSINGS: usize = 400_000;
 const PASSES: usize = 260;
 /// Spacing where threads are held apart, and where they are free to close up.
 const APART: f32 = 1.06;
 const CLOSE: f32 = 0.52;
-const BLOOM: f32 = 1.14;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Yarn {
@@ -28,25 +24,18 @@ pub struct Yarn {
     pub weft: f32,
 }
 
-/// Interleaved for the graphics card: the place and normal on the loom, the
-/// same after washing, color, shade, and where on the yarn it is.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct Vertex {
-    pub loom: V3,
-    pub loom_normal: V3,
-    pub washed: V3,
-    pub washed_normal: V3,
-    pub color: V3,
-    pub shade: f32,
-    pub twist: f32,
-}
-
-pub struct Mesh {
-    pub vertices: Vec<Vertex>,
-    pub indices: Vec<u32>,
-    /// Width and height on the loom, in threads.
-    pub size: [f32; 2],
+/// Threads ready to draw. Thickness is left to whoever draws them, so changing
+/// it costs nothing. The first end is at the left, the last one of the draft.
+pub struct Threads {
+    pub ends: usize,
+    pub picks: usize,
+    /// 255 where warp is on top, row by row.
+    pub up: Vec<u8>,
+    /// Each end, then each pick.
+    pub colors: Vec<[u8; 4]>,
+    /// Each crossing after washing: across, up, and how far the warp and the
+    /// weft bow out of the cloth there.
+    pub washed: Vec<[f32; 4]>,
 }
 
 /// Which thread is on top at each crossing.
@@ -79,37 +68,112 @@ fn floats(len: usize, up: impl Fn(usize) -> bool) -> Vec<(usize, f32)> {
     out
 }
 
-/// Where each crossing settles after washing, centered on zero.
-fn settle(c: &Cloth) -> Vec<[f32; 2]> {
-    let (w, h) = (c.ends, c.picks);
-    let mut at: Vec<[f32; 2]> = (0..w * h)
-        .map(|k| {
-            [
-                (k % w) as f32 - (w - 1) as f32 / 2.0,
-                (k / w) as f32 - (h - 1) as f32 / 2.0,
-            ]
-        })
-        .collect();
-    let rest = |held: bool| if held { APART } else { CLOSE };
-    for _ in 0..PASSES {
-        let mut pull = vec![[0.0f32; 2]; at.len()];
+/// Works out where each crossing settles after washing, a little at a time.
+pub struct Settling {
+    cloth: Cloth,
+    colors: Vec<[u8; 4]>,
+    at: Vec<[f32; 2]>,
+    pull: Vec<[f32; 2]>,
+    left: usize,
+}
+
+fn rest(held: bool) -> f32 {
+    if held { APART } else { CLOSE }
+}
+
+/// Places for `n` threads, each `gap` from the one before, around zero.
+fn spaced(n: usize, gap: impl Fn(usize) -> f32) -> Vec<f32> {
+    let mut out = vec![0.0; n];
+    for i in 1..n {
+        out[i] = out[i - 1] + gap(i - 1);
+    }
+    let mean = out.iter().sum::<f32>() / n.max(1) as f32;
+    out.iter_mut().for_each(|v| *v -= mean);
+    out
+}
+
+impl Settling {
+    pub fn new(d: &Draft, ends: Range<usize>, picks: Range<usize>) -> Self {
+        let ends = ends.start..ends.end.min(d.warp.len());
+        let picks = picks.start..picks.end.min(d.weft.len());
+        let mut up = Vec::with_capacity(ends.len() * picks.len());
+        for p in picks.clone() {
+            let raised = d.raised(p);
+            up.extend(ends.clone().rev().map(|e| d.warp[e].set & raised != 0));
+        }
+        let warp = d.warp[ends.clone()].iter().rev();
+        let colors = warp
+            .chain(&d.weft[picks.clone()])
+            .map(|t| {
+                let c = d.color(t.color);
+                [c.0, c.1, c.2, 255]
+            })
+            .collect();
+        let cloth = Cloth {
+            ends: ends.len(),
+            picks: picks.len(),
+            up,
+        };
+        Self::of(cloth, colors)
+    }
+
+    fn of(c: Cloth, colors: Vec<[u8; 4]>) -> Self {
+        let (w, h) = (c.ends, c.picks);
+        // The pulls act only between neighbors, so a change in overall size
+        // would take forever to cross a large cloth. On average, though, each
+        // gap must end up at the average of its rests, so start there.
+        let x = spaced(w, |e| {
+            (0..h)
+                .map(|p| rest(c.up(e, p) != c.up(e + 1, p)))
+                .sum::<f32>()
+                / h as f32
+        });
+        let y = spaced(h, |p| {
+            (0..w)
+                .map(|e| rest(c.up(e, p) != c.up(e, p + 1)))
+                .sum::<f32>()
+                / w as f32
+        });
+        let at: Vec<_> = (0..w * h).map(|k| [x[k % w], y[k / w]]).collect();
+        Self {
+            pull: vec![[0.0; 2]; at.len()],
+            at,
+            cloth: c,
+            colors,
+            left: PASSES,
+        }
+    }
+
+    pub fn done(&self) -> bool {
+        self.left == 0
+    }
+
+    /// One step closer.
+    pub fn step(&mut self) {
+        let Some(left) = self.left.checked_sub(1) else {
+            return;
+        };
+        self.left = left;
+        let (c, at, pull) = (&self.cloth, &mut self.at, &mut self.pull);
+        let (w, h) = (c.ends, c.picks);
+        pull.fill([0.0; 2]);
         let mut link = |a: usize, b: usize, axis: usize, length: f32| {
             // Along the thread: keep the distance. Across it: stay smooth.
-            let along = at[b][axis] - at[a][axis] - length;
-            let across = at[b][1 - axis] - at[a][1 - axis];
-            for (k, sign) in [(a, 1.0), (b, -1.0)] {
-                pull[k][axis] += sign * 0.22 * along;
-                pull[k][1 - axis] += sign * 0.05 * across;
-            }
+            let along = 0.22 * (at[b][axis] - at[a][axis] - length);
+            let across = 0.05 * (at[b][1 - axis] - at[a][1 - axis]);
+            pull[a][axis] += along;
+            pull[a][1 - axis] += across;
+            pull[b][axis] -= along;
+            pull[b][1 - axis] -= across;
         };
         for p in 0..h {
             for e in 0..w {
                 let k = c.at(e, p);
                 if e + 1 < w {
-                    link(k, k + 1, 0, rest(c.up(e, p) != c.up(e + 1, p)));
+                    link(k, k + 1, 0, rest(c.up[k] != c.up[k + 1]));
                 }
                 if p + 1 < h {
-                    link(k, k + w, 1, rest(c.up(e, p) != c.up(e, p + 1)));
+                    link(k, k + w, 1, rest(c.up[k] != c.up[k + w]));
                 }
             }
         }
@@ -118,84 +182,38 @@ fn settle(c: &Cloth) -> Vec<[f32; 2]> {
             a[1] += d[1];
         }
     }
-    let n = at.len() as f32;
-    let mean = at
-        .iter()
-        .fold([0.0, 0.0], |m, a| [m[0] + a[0] / n, m[1] + a[1] / n]);
-    at.iter_mut().for_each(|a| {
-        a[0] -= mean[0];
-        a[1] -= mean[1];
-    });
-    at
-}
 
-/// The cloth as tubes. End 1 is at the right and pick 1 at the top. At most
-/// [`MAX_SIDE`] threads each way are used.
-pub fn mesh(d: &Draft, ends: Range<usize>, picks: Range<usize>, yarn: Yarn) -> Mesh {
-    let ends = ends.start..ends.end.min(ends.start + MAX_SIDE).min(d.warp.len());
-    let picks = picks.start..picks.end.min(picks.start + MAX_SIDE).min(d.weft.len());
-    let (w, h) = (ends.len(), picks.len());
-    let mut up = Vec::with_capacity(w * h);
-    for p in picks.clone() {
-        let raised = d.raised(p);
-        up.extend(ends.clone().rev().map(|e| d.warp[e].set & raised != 0));
-    }
-    let c = Cloth {
-        ends: w,
-        picks: h,
-        up,
-    };
-    let warp_floats: Vec<_> = (0..w).map(|e| floats(h, |p| c.up(e, p))).collect();
-    let weft_floats: Vec<_> = (0..h).map(|p| floats(w, |e| c.up(e, p))).collect();
-    let washed = settle(&c);
-    let relief = relief(&c, &warp_floats, &weft_floats);
-
-    // Two threads on top of each other are each half a thread off center.
-    let lift = [yarn.weft * 0.5, yarn.warp * 0.5];
-    let arch =
-        |(n, at): (usize, f32)| 0.11 * (n.min(9) as f32 - 1.0) * (at * std::f32::consts::PI).sin();
-    let mut mesh = Mesh {
-        vertices: Vec::new(),
-        indices: Vec::new(),
-        size: [w as f32, h as f32],
-    };
-    for e in 0..w {
-        let path: Vec<_> = (0..h)
-            .map(|p| {
-                let k = c.at(e, p);
-                let side = if c.up(e, p) { 1.0 } else { -1.0 };
-                let x = e as f32 - (w - 1) as f32 / 2.0;
-                let y = p as f32 - (h - 1) as f32 / 2.0;
-                let z = side * lift[0];
-                let bow = side * arch(warp_floats[e][p]);
-                (
-                    [x, -y, z],
-                    [washed[k][0], -washed[k][1], z + bow + relief[k]],
-                )
+    /// The threads as settled so far.
+    pub fn threads(&self) -> Threads {
+        let c = &self.cloth;
+        let (w, h) = (c.ends, c.picks);
+        let warp_floats: Vec<_> = (0..w).map(|e| floats(h, |p| c.up(e, p))).collect();
+        let weft_floats: Vec<_> = (0..h).map(|p| floats(w, |e| c.up(e, p))).collect();
+        let relief = relief(c, &warp_floats, &weft_floats);
+        let arch = |(n, at): (usize, f32)| {
+            0.11 * (n.min(9) as f32 - 1.0) * (at * std::f32::consts::PI).sin()
+        };
+        let washed = (0..w * h)
+            .map(|k| {
+                let (e, p) = (k % w, k / w);
+                let side = if c.up[k] { 1.0 } else { -1.0 };
+                let [x, y] = self.at[k];
+                [
+                    x,
+                    -y,
+                    side * arch(warp_floats[e][p]) + relief[k],
+                    -side * arch(weft_floats[p][e]) + relief[k],
+                ]
             })
             .collect();
-        let rgb = d.color(d.warp[ends.end - 1 - e].color);
-        tube(&mut mesh, &path, yarn.warp * 0.5, rgb, [0.0, 1.0, 0.0]);
+        Threads {
+            ends: w,
+            picks: h,
+            up: c.up.iter().map(|u| if *u { 255 } else { 0 }).collect(),
+            colors: self.colors.clone(),
+            washed,
+        }
     }
-    for p in 0..h {
-        let path: Vec<_> = (0..w)
-            .map(|e| {
-                let k = c.at(e, p);
-                let side = if c.up(e, p) { -1.0 } else { 1.0 };
-                let x = e as f32 - (w - 1) as f32 / 2.0;
-                let y = p as f32 - (h - 1) as f32 / 2.0;
-                let z = side * lift[1];
-                let bow = side * arch(weft_floats[p][e]);
-                (
-                    [x, -y, z],
-                    [washed[k][0], -washed[k][1], z + bow + relief[k]],
-                )
-            })
-            .collect();
-        let rgb = d.color(d.weft[picks.start + p].color);
-        tube(&mut mesh, &path, yarn.weft * 0.5, rgb, [-1.0, 0.0, 0.0]);
-    }
-    mesh
 }
 
 /// How far the whole cloth bulges: toward whichever face has longer floats.
@@ -231,101 +249,18 @@ fn relief(c: &Cloth, warp: &[Vec<(usize, f32)>], weft: &[Vec<(usize, f32)>]) -> 
     z
 }
 
-/// A smooth curve through the points, with loose ends past the first and last.
-fn curve(points: &[V3], outward: V3) -> Vec<V3> {
-    let (first, last) = (points[0], points[points.len() - 1]);
-    let mut all = Vec::with_capacity(points.len() + 4);
-    for k in [1.6, 0.8] {
-        let mut v = first;
-        (0..3).for_each(|c| v[c] += outward[c] * k);
-        all.push([v[0], v[1], v[2] * (1.0 - k / 2.4)]);
-    }
-    all.extend_from_slice(points);
-    for k in [0.8, 1.6] {
-        let mut v = last;
-        (0..3).for_each(|c| v[c] -= outward[c] * k);
-        all.push([v[0], v[1], v[2] * (1.0 - k / 2.4)]);
-    }
-    let mut out = Vec::with_capacity((all.len() - 1) * PARTS + 1);
-    for i in 0..all.len() - 1 {
-        let get = |k: isize| all[(i as isize + k).clamp(0, all.len() as isize - 1) as usize];
-        let (a, b, c, d) = (get(-1), get(0), get(1), get(2));
-        for part in 0..PARTS {
-            let t = part as f32 / PARTS as f32;
-            let mut v = [0.0; 3];
-            for k in 0..3 {
-                let m0 = (c[k] - a[k]) * 0.5;
-                let m1 = (d[k] - b[k]) * 0.5;
-                let (t2, t3) = (t * t, t * t * t);
-                v[k] = (2.0 * t3 - 3.0 * t2 + 1.0) * b[k]
-                    + (t3 - 2.0 * t2 + t) * m0
-                    + (3.0 * t2 - 2.0 * t3) * c[k]
-                    + (t3 - t2) * m1;
-            }
-            out.push(v);
-        }
-    }
-    out.push(all[all.len() - 1]);
-    out
-}
-
-fn tube(mesh: &mut Mesh, path: &[(V3, V3)], radius: f32, rgb: Rgb, outward: V3) {
-    let linear = |v: u8| (v as f32 / 255.0).powf(2.2);
-    let color = [linear(rgb.0), linear(rgb.1), linear(rgb.2)];
-    let loom = curve(&path.iter().map(|p| p.0).collect::<Vec<_>>(), outward);
-    let washed = curve(&path.iter().map(|p| p.1).collect::<Vec<_>>(), outward);
-    let frame = |line: &[V3], i: usize| {
-        let (a, b) = (line[i.saturating_sub(1)], line[(i + 1).min(line.len() - 1)]);
-        let side = unit(cross(unit(sub(b, a)), [0.0, 0.0, 1.0]));
-        (side, unit(cross(side, unit(sub(b, a)))))
-    };
-    let start = mesh.vertices.len() as u32;
-    let rings = loom.len();
-    for i in 0..rings {
-        // Yarn plumps up in the wash.
-        let frames = [
-            (&loom, frame(&loom, i), radius),
-            (&washed, frame(&washed, i), radius * BLOOM),
-        ];
-        for s in 0..=SIDES {
-            let angle = s as f32 / SIDES as f32 * std::f32::consts::TAU;
-            let (sin, cos) = angle.sin_cos();
-            let [(p0, n0), (p1, n1)] = frames.map(|(line, (side, up), radius)| {
-                let mut n = [0.0; 3];
-                let mut p = line[i];
-                for c in 0..3 {
-                    n[c] = side[c] * cos + up[c] * sin;
-                    p[c] += n[c] * radius;
-                }
-                (p, n)
-            });
-            // The middle of the cloth sees little light.
-            let height = (p0[2].abs() / (2.2 * radius)).min(1.0);
-            mesh.vertices.push(Vertex {
-                loom: p0,
-                loom_normal: n0,
-                washed: p1,
-                washed_normal: n1,
-                color,
-                shade: 0.45 + 0.55 * height,
-                twist: i as f32 / PARTS as f32 + angle / std::f32::consts::TAU,
-            });
-        }
-    }
-    let row = SIDES as u32 + 1;
-    for i in 0..rings as u32 - 1 {
-        for s in 0..SIDES as u32 {
-            let k = start + i * row + s;
-            mesh.indices
-                .extend([k, k + 1, k + row, k + 1, k + row + 1, k + row]);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::structures;
+
+    fn settle(c: Cloth) -> Vec<[f32; 2]> {
+        let mut s = Settling::of(c, Vec::new());
+        while !s.done() {
+            s.step();
+        }
+        s.at
+    }
 
     fn cloth(id: &str, n: usize) -> Cloth {
         let d = structures::find(id).unwrap().draft(n, n);
@@ -340,7 +275,7 @@ mod tests {
     /// Mean and spread of the gaps between neighbors across the cloth.
     fn gaps(id: &str) -> (f32, f32) {
         let n = 40;
-        let at = settle(&cloth(id, n));
+        let at = settle(cloth(id, n));
         let g: Vec<f32> = (8..32)
             .flat_map(|p| (8..31).map(move |e| (p, e)))
             .map(|(p, e)| at[p * n + e + 1][0] - at[p * n + e][0])
@@ -363,38 +298,43 @@ mod tests {
     }
 
     #[test]
-    fn every_weave_makes_a_finite_mesh() {
+    fn every_weave_makes_finite_threads() {
         for s in structures::all() {
-            let m = mesh(
-                &s.draft(24, 20),
-                0..24,
-                0..20,
-                Yarn {
-                    warp: 0.8,
-                    weft: 0.8,
-                },
-            );
-            assert!(!m.indices.is_empty());
-            assert!(m.indices.iter().all(|i| (*i as usize) < m.vertices.len()));
-            for v in &m.vertices {
-                let all = [v.loom, v.washed, v.loom_normal, v.washed_normal];
-                assert!(all.iter().flatten().all(|x| x.is_finite()), "{}", s.id);
+            let mut t = Settling::new(&s.draft(24, 20), 0..24, 0..20);
+            while !t.done() {
+                t.step();
             }
+            let t = t.threads();
+            assert_eq!((t.ends, t.picks, t.colors.len()), (24, 20, 44));
+            assert_eq!((t.up.len(), t.washed.len()), (480, 480));
+            assert!(t.washed.iter().flatten().all(|x| x.is_finite()), "{}", s.id);
         }
     }
 
     #[test]
-    fn sizes_are_limited() {
-        let d = structures::find("plain").unwrap().draft(500, 300);
-        let m = mesh(
-            &d,
-            450..500,
-            0..300,
-            Yarn {
-                warp: 0.8,
-                weft: 0.8,
-            },
-        );
-        assert_eq!(m.size, [50.0, MAX_SIDE as f32]);
+    fn threads_run_from_the_last_end_to_the_first() {
+        let mut d = structures::find("plain").unwrap().draft(500, 300);
+        d.palette[0] = crate::draft::Rgb(1, 2, 3);
+        d.warp.iter_mut().for_each(|t| t.color = 1);
+        d.warp[459].color = 0;
+        let t = Settling::new(&d, 450..460, 290..999).threads();
+        assert_eq!((t.ends, t.picks), (10, 10));
+        assert_eq!(t.colors[0], [1, 2, 3, 255]);
+        assert_eq!(t.up[0] == 255, d.warp_up(459, 290));
+    }
+
+    #[test]
+    fn a_large_cloth_draws_in_all_over() {
+        let n = 300;
+        let at = settle(cloth("waffle-8", n));
+        let width = |a: usize, b: usize| {
+            (0..n)
+                .map(|p| at[p * n + b][0] - at[p * n + a][0])
+                .sum::<f32>()
+                / (n * (b - a)) as f32
+        };
+        // The middle as much as the sides.
+        assert!((width(140, 156) - width(12, 28)).abs() < 0.02);
+        assert!(width(140, 156) < 0.95);
     }
 }

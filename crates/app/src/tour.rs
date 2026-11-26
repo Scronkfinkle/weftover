@@ -1,7 +1,8 @@
 //! A guided walk around the program: one thing at a time, each pointed at on
 //! the screen, with the way on and the way out always in the same places.
 
-use crate::app::{App, Place};
+use crate::app::{App, Place, Tab};
+use crate::canvas::{MAX_CELL, Selection, Tool};
 use crate::theme::{palette, primary, strong};
 use eframe::egui::{self, Color32, Id, Pos2, Rect, Stroke, Vec2};
 
@@ -31,12 +32,49 @@ impl Screen {
     }
 }
 
+/// How to tell that what a step asked to try was done.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Check {
+    /// Nothing to tell by.
+    Nothing,
+    /// The draft changed.
+    Drew,
+    Selected,
+    /// There is something to redo.
+    Undid,
+    Zoomed,
+    Scrolled,
+    /// The way of looking at the draft changed.
+    Looked,
+    /// The cloth was put back on the loom.
+    Unwashed,
+}
+
+/// What a step sets up before it is shown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Setup {
+    Nothing,
+    Tool(Tool),
+    Tab(Tab),
+    Deselect,
+    /// Makes the draft larger than the screen, so the map has a part to show.
+    Overflow,
+}
+
+/// A name on part of the screen: where, the name, and where in that part it
+/// goes, as fractions across and down. Unnamed ones are only kept clear of
+/// the card.
+type Tag = (&'static str, &'static str, [f32; 2]);
+
 pub struct Step {
     pub screen: Screen,
     /// What to point at, as marked by [`spot`].
     pub spot: Option<&'static str>,
     pub title: &'static str,
     pub text: &'static str,
+    pub tags: &'static [Tag],
+    pub try_it: Option<(&'static str, Check)>,
+    pub setup: Setup,
 }
 
 const fn step(
@@ -50,15 +88,43 @@ const fn step(
         spot,
         title,
         text,
+        tags: &[],
+        try_it: None,
+        setup: Setup::Nothing,
     }
 }
+
+impl Step {
+    const fn tags(mut self, tags: &'static [Tag]) -> Self {
+        self.tags = tags;
+        self
+    }
+
+    const fn try_it(mut self, text: &'static str, check: Check) -> Self {
+        self.try_it = Some((text, check));
+        self
+    }
+
+    const fn setup(mut self, setup: Setup) -> Self {
+        self.setup = setup;
+        self
+    }
+
+    fn spots(&self) -> impl Iterator<Item = &'static str> {
+        self.spot.into_iter().chain(self.tags.iter().map(|t| t.0))
+    }
+}
+
+const KEEP: [f32; 2] = [0.5, 0.5];
+/// Under a button, so the label does not hide its name.
+const BELOW: [f32; 2] = [0.5, 1.9];
 
 pub const STEPS: &[Step] = &[
     step(
         Screen::Start,
         None,
         "Welcome to Weftover",
-        "This tour shows you around, one thing at a time. Each step points to part of the screen.\n\nPress Next to go on, or Back to see a step again. You can stop whenever you like, and take the tour again from the Help menu.",
+        "This tour shows you around, one thing at a time. Each step points to part of the screen, and some ask you to try it.\n\nPress Next to go on, or Back to see a step again. You can stop whenever you like, and take the tour again from the Help menu.",
     ),
     step(
         Screen::Start,
@@ -70,26 +136,53 @@ pub const STEPS: &[Step] = &[
         Screen::Draft,
         Some("draft"),
         "Your draft",
-        "The draft is laid out the usual way: threading along the top, tie-up at the top right, treadling down the right, and the drawdown in the middle. Warp colors run above the threading, weft colors beside the treadling.\n\nEnd 1 is on the right. Point at any square and the bottom of the window says what it is.",
+        "The draft is laid out the usual way, and each part is labelled: threading along the top, tie-up at the top right, treadling down the right, and the drawdown in the middle. End 1 is on the right.",
+    )
+    .tags(&[
+        ("threading", "Threading", [0.5, 0.5]),
+        ("tieup", "Tie-up", [0.5, 0.5]),
+        ("treadling", "Treadling", [0.5, 0.3]),
+        ("drawdown", "Drawdown", [0.5, 0.5]),
+        ("warp-colors", "Warp colors", [0.5, 0.5]),
+        ("weft-colors", "Weft colors", [0.5, 0.7]),
+        ("bottom-bar", "Names the square under the pointer", [0.8, 0.5]),
+    ])
+    .try_it(
+        "Point at a few squares, and read what the bottom of the window says about each.",
+        Check::Nothing,
     ),
     step(
         Screen::Draft,
-        Some("Draw"),
+        Some("threading"),
         "Drawing",
-        "With Draw chosen, click a square in the threading, tie-up or treadling to fill it, and click again to empty it. Drag to do several at once. The drawdown changes as you go.",
-    ),
+        "Draw is chosen, at the top left. Click a square in the threading, tie-up or treadling to fill it, and click it again to empty it. Drag to do several at once.",
+    )
+    .tags(&[("Draw", "Draw is chosen", BELOW), ("drawdown", "", KEEP)])
+    .try_it(
+        "Click a few squares in the threading and watch the drawdown change.",
+        Check::Drew,
+    )
+    .setup(Setup::Tool(Tool::Draw)),
     step(
         Screen::Draft,
-        Some("Select"),
+        Some("drawdown"),
         "Choosing threads",
-        "With Select chosen, drag across the draft to choose some threads. Buttons appear at the bottom to repeat them, save them as a block, or put a different weave on just that part.\n\nThe 3D view also shows just your selection.",
-    ),
+        "Select is chosen now. Drag across the draft to choose some threads. Buttons then appear at the bottom to repeat them, save them as a block, or put a different weave on just that part. The 3D view shows just your selection.",
+    )
+    .tags(&[("Select", "Select is chosen", BELOW), ("bottom-bar", "", KEEP)])
+    .try_it(
+        "Drag across part of the drawdown, then look at the bottom of the window.",
+        Check::Selected,
+    )
+    .setup(Setup::Tool(Tool::Select)),
     step(
         Screen::Draft,
         Some("undo"),
         "Undo and Redo",
         "Undo takes back the last change, as many times as you like. Redo puts it back. So it is safe to try things.",
-    ),
+    )
+    .tags(&[("threading", "", KEEP)])
+    .try_it("Press Undo to take back the squares you filled.", Check::Undid),
     step(
         Screen::Draft,
         Some("save"),
@@ -101,25 +194,84 @@ pub const STEPS: &[Step] = &[
         Some("views"),
         "Ways of looking",
         "Color shows the cloth in its colors, Structure shows which thread is on top, and Cloth shades it like woven yarn. Underside shows the back of the cloth.",
+    )
+    .tags(&[("drawdown", "", KEEP)])
+    .try_it(
+        "Click Structure, then Cloth, and watch the drawdown. Click Color to go back.",
+        Check::Looked,
     ),
+    step(
+        Screen::Draft,
+        Some("zoom"),
+        "Larger and smaller",
+        "Larger and Smaller change the size of the squares. Show all fits the whole draft on the screen.\n\nWatch the map at the top left too: its red frame shows the part of the cloth on screen.",
+    )
+    .tags(&[("draft", "", KEEP), ("overview", "", KEEP)])
+    .try_it("Press Larger two or three times.", Check::Zoomed),
     step(
         Screen::Draft,
         Some("overview"),
         "The map",
-        "This small map shows the whole cloth. The red frame is the part on screen. Click the map to go to another part of a big draft.",
-    ),
+        "Now the draft is larger than the screen. This map shows the whole cloth, and the red frame shows the part you can see. Click anywhere on the map to go there.",
+    )
+    .tags(&[("draft", "", KEEP)])
+    .try_it("Click a corner of the map.", Check::Scrolled)
+    .setup(Setup::Overflow),
     step(
         Screen::Draft,
         Some("tabs"),
-        "Tools for the draft",
-        "Threads has patterns for threading and treadling, Color has the yarn colors, Blocks keeps pieces of pattern you have saved, and Details tells you about the cloth: the longest floats, heddles on each shaft and how much of each color.",
-    ),
+        "Tabs",
+        "These four tabs each open a page of tools below them. Click a tab's name to open its page. The tour opens each one in turn.",
+    )
+    .tags(&[("tab-page", "", KEEP)])
+    .setup(Setup::Tab(Tab::Threads)),
+    step(
+        Screen::Draft,
+        Some("tab-page"),
+        "The Threads tab",
+        "The Threads tab fills in the threading or the treadling, chosen at the top of the page. Type a sequence such as 1-4, 3, 2 and press Fill, or use Quick fill for straight and point. Arrange reverses, mirrors and shifts what is there. The tie-up is further down.",
+    )
+    .tags(&[("tabs", "", KEEP)])
+    .setup(Setup::Tab(Tab::Threads)),
+    step(
+        Screen::Draft,
+        Some("tab-page"),
+        "The Color tab",
+        "The Color tab holds your yarn colors. Pick a color, then paint the color bars above the threading and beside the treadling. Color order repeats a pattern of colors across all the threads.",
+    )
+    .tags(&[
+        ("tabs", "", KEEP),
+        ("warp-colors", "Warp colors", [0.5, 0.5]),
+        ("weft-colors", "Weft colors", KEEP),
+    ])
+    .try_it(
+        "Click a color, then click a few squares in the warp colors bar.",
+        Check::Drew,
+    )
+    .setup(Setup::Tab(Tab::Color)),
+    step(
+        Screen::Draft,
+        Some("tab-page"),
+        "The Blocks tab",
+        "The Blocks tab keeps pieces of pattern you have saved: a block of cloth, a threading or a treadling. Select some threads, save them here with a name, and use them again in this draft or any other.",
+    )
+    .tags(&[("tabs", "", KEEP)])
+    .setup(Setup::Tab(Tab::Blocks)),
+    step(
+        Screen::Draft,
+        Some("tab-page"),
+        "The Details tab",
+        "The Details tab has the draft's title and notes, its size, and what to check before you weave: the longest floats, whether the cloth holds together, the heddles on each shaft, and how much of each yarn.",
+    )
+    .tags(&[("tabs", "", KEEP)])
+    .setup(Setup::Tab(Tab::Cloth)),
     step(
         Screen::Draft,
         Some("weaves"),
         "The weave library",
         "This opens a library of weave structures: twills, huck and other lace, overshot, double weave and many more.\n\nPress Next to look inside, or press the button yourself.",
-    ),
+    )
+    .setup(Setup::Tab(Tab::Threads)),
     step(
         Screen::Weaves,
         Some("library-families"),
@@ -142,26 +294,45 @@ pub const STEPS: &[Step] = &[
         Screen::Draft,
         Some("see-3d"),
         "See it in 3D",
-        "This shows your draft as yarn, and how the cloth might look after washing.\n\nPress the button, or press Next.",
-    ),
+        "This shows your draft as yarn, and how the cloth might look after washing.",
+    )
+    .try_it("Press See in 3D.", Check::Nothing)
+    .setup(Setup::Deselect),
     step(
         Screen::Cloth,
         Some("3d-map"),
         "Choose what to see",
         "The map shows the whole cloth, and the red frame is the part shown in 3D. Click or drag on the map to move it, and choose a size underneath.\n\nA piece settles and washes quickly. The whole cloth takes much longer, so it is best for seeing the overall look.",
-    ),
+    )
+    .tags(&[
+        ("3d-panel", "", KEEP),
+        ("3d-view", "", KEEP),
+        ("3d-middle", "", KEEP),
+    ])
+    .try_it("Click another part of the map.", Check::Nothing),
     step(
         Screen::Cloth,
         Some("3d-wash"),
         "Washing",
-        "The cloth washes when the 3D view opens: floats draw in and the threads shift, as in wet finishing. This button switches between the cloth on the loom and washed, and the slider shows anything in between.\n\nIt is an estimate. Real yarn will differ, so weave a sample.",
+        "The cloth washes when the 3D view opens: floats draw in and threads shift, as in wet finishing. The button switches between the cloth on the loom and washed, and the slider shows anything in between.\n\nIt is an estimate. Real yarn will differ, so weave a sample.",
+    )
+    .tags(&[
+        ("3d-panel", "", KEEP),
+        ("3d-view", "", KEEP),
+        ("3d-middle", "", KEEP),
+    ])
+    .try_it(
+        "Press Back on the loom and watch, then press Wash it.",
+        Check::Unwashed,
     ),
     step(
         Screen::Cloth,
         Some("3d-view"),
         "Look around",
-        "Drag on the cloth to turn it, and scroll to come closer. Turn over, at the top, shows the back. Hang and Drape show the cloth moving.",
-    ),
+        "Drag on the cloth to turn it, and scroll to come closer. Hang and Drape, at the right, show the cloth moving.",
+    )
+    .tags(&[("3d-turn", "Shows the back", BELOW)])
+    .try_it("Drag the cloth to turn it, then press Turn over.", Check::Nothing),
     step(
         Screen::Draft,
         Some("menus"),
@@ -185,6 +356,21 @@ pub const STEPS: &[Step] = &[
 /// Where the tour has got to.
 pub struct Tour {
     pub step: usize,
+    /// How things were when the step began, to tell when it has been tried.
+    before: Before,
+    /// The cloth has been on the loom during this step.
+    unwashed: bool,
+    /// Frames since the step began. What it set up takes a frame or two to
+    /// settle, and that is not the weaver trying anything.
+    frames: u8,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Before {
+    revision: u64,
+    cell: f32,
+    scroll: Vec2,
+    view: weftover_core::render::View,
 }
 
 fn spot_id(name: &str) -> Id {
@@ -198,6 +384,7 @@ pub fn spot(ctx: &egui::Context, name: &'static str, rect: Rect) {
 
 fn find(ctx: &egui::Context, name: &str) -> Option<Rect> {
     ctx.data(|d| d.get_temp::<Rect>(spot_id(name)))
+        .filter(|r| r.is_positive())
 }
 
 enum Choice {
@@ -220,13 +407,56 @@ impl App {
     }
 
     pub fn start_tour(&mut self) {
-        self.tour = Some(Tour { step: 0 });
         self.dialog = None;
         if !self.settings.toured {
             self.settings.toured = true;
             self.save_settings();
         }
-        self.show_screen(STEPS[0].screen);
+        self.enter_step(0);
+    }
+
+    /// Whether what the step asked to try has been done.
+    fn tried(&self, t: &Tour, check: Check) -> bool {
+        match check {
+            Check::Nothing => false,
+            Check::Drew => self.doc.revision() != t.before.revision,
+            Check::Selected => self.ed.selection != Selection::default(),
+            Check::Undid => self.doc.can_redo(),
+            Check::Zoomed => self.ed.cell != t.before.cell,
+            Check::Scrolled => self.canvas.scroll() != t.before.scroll,
+            Check::Looked => self.ed.view != t.before.view,
+            Check::Unwashed => t.unwashed,
+        }
+    }
+
+    /// Goes to step `n`, setting up what it shows.
+    pub fn enter_step(&mut self, n: usize) {
+        let step = &STEPS[n];
+        self.show_screen(step.screen);
+        match step.setup {
+            Setup::Nothing => {}
+            Setup::Tool(t) => self.ed.tool = t,
+            Setup::Tab(t) => self.tab = t,
+            Setup::Deselect => self.ed.selection = Selection::default(),
+            Setup::Overflow => {
+                // Enough that the red frame plainly holds only part.
+                if self.canvas.shown_part(self.doc.draft()) > 0.5 {
+                    let fit = self.canvas.fit_cell(self.doc.draft());
+                    self.ed.cell = (fit * 2.5).max(self.ed.cell * 1.6).min(MAX_CELL);
+                }
+            }
+        }
+        self.tour = Some(Tour {
+            step: n,
+            before: Before {
+                revision: self.doc.revision(),
+                cell: self.ed.cell,
+                scroll: self.canvas.scroll(),
+                view: self.ed.view,
+            },
+            unwashed: false,
+            frames: 0,
+        });
     }
 
     /// Goes to `screen`, the plainest way.
@@ -258,16 +488,34 @@ impl App {
     /// Forgets where things were, before this frame marks them again.
     pub fn tour_frame_start(&mut self, ctx: &egui::Context) {
         let here = self.screen();
-        let Some(t) = &mut self.tour else { return };
+        let Some(t) = &self.tour else { return };
+        let n = t.step;
         // Going where the next step is about counts as doing what it asked.
-        if let (Some(now), Some(next)) = (STEPS.get(t.step), STEPS.get(t.step + 1))
+        if let (Some(now), Some(next)) = (STEPS.get(n), STEPS.get(n + 1))
             && now.screen != here
             && next.screen == here
         {
-            t.step += 1;
+            self.enter_step(n + 1);
         }
-        if let Some(name) = STEPS.get(t.step).and_then(|s| s.spot) {
-            ctx.data_mut(|d| d.remove::<Rect>(spot_id(name)));
+        let on_loom = self.cloth.as_ref().is_some_and(|c| c.washing() < 0.5);
+        let now = Before {
+            revision: self.doc.revision(),
+            cell: self.ed.cell,
+            scroll: self.canvas.scroll(),
+            view: self.ed.view,
+        };
+        let Some(t) = &mut self.tour else { return };
+        t.unwashed |= on_loom;
+        if t.frames < 3 {
+            t.frames += 1;
+            t.before = now;
+        }
+        if let Some(step) = STEPS.get(t.step) {
+            ctx.data_mut(|d| {
+                for name in step.spots() {
+                    d.remove::<Rect>(spot_id(name));
+                }
+            });
         }
     }
 
@@ -278,17 +526,27 @@ impl App {
             return;
         };
         let number = t.step;
+        let done = t.frames >= 3 && step.try_it.is_some_and(|(_, check)| self.tried(t, check));
         let away = self.screen() != step.screen;
         let target = match away {
             true => None,
             false => step.spot.and_then(|name| find(ctx, name)),
+        };
+        let tags: Vec<(Rect, &str, [f32; 2])> = match away {
+            true => Vec::new(),
+            false => step
+                .tags
+                .iter()
+                .filter_map(|(name, text, at)| Some((find(ctx, name)?, *text, *at)))
+                .collect(),
         };
         let screen = ctx.content_rect();
         let id = Id::unique("tour-card");
         let size = ctx
             .memory(|m| m.area_rect(id))
             .map_or(Vec2::new(CARD_WIDTH + 36.0, 260.0), |r| r.size());
-        let at = place_card(screen, target, size);
+        let clear: Vec<Rect> = tags.iter().map(|t| t.0).collect();
+        let at = place_card(screen, target, &clear, size);
         let mut choice = None;
         egui::Area::new(id)
             .order(egui::Order::Foreground)
@@ -301,12 +559,15 @@ impl App {
                     Color32::from_black_alpha(if ui.visuals().dark_mode { 120 } else { 80 });
                 match target {
                     Some(r) => {
-                        let hole = r.expand(6.0);
-                        for part in around(screen, hole) {
+                        let lit: Vec<Rect> = std::iter::once(r)
+                            .chain(tags.iter().map(|t| t.0))
+                            .map(|r| r.expand(6.0))
+                            .collect();
+                        for part in outside(screen, &lit) {
                             dim.rect_filled(part, 0.0, shade);
                         }
                         dim.rect_stroke(
-                            hole,
+                            r.expand(6.0),
                             8.0,
                             Stroke::new(3.0, p.accent),
                             egui::StrokeKind::Outside,
@@ -315,6 +576,18 @@ impl App {
                     None => {
                         dim.rect_filled(screen, 0.0, shade);
                     }
+                }
+                for (r, text, at) in &tags {
+                    if text.is_empty() {
+                        continue;
+                    }
+                    dim.rect_stroke(
+                        r.expand(2.0),
+                        4.0,
+                        Stroke::new(2.0, p.accent),
+                        egui::StrokeKind::Outside,
+                    );
+                    label(&dim, screen, *r, text, *at, p.accent);
                 }
                 egui::Frame::new()
                     .fill(p.panel)
@@ -344,38 +617,14 @@ impl App {
                             }
                         } else {
                             ui.label(egui::RichText::new(step.text).size(16.5));
+                            if let Some((text, _)) = step.try_it {
+                                ui.add_space(10.0);
+                                try_box(ui, text, done);
+                            }
                         }
                         ui.add_space(14.0);
-                        ui.horizontal(|ui| {
-                            let last = number + 1 == STEPS.len();
-                            let big = |text: &str| egui::RichText::new(text).size(17.0);
-                            let tall = |w: f32| Vec2::new(w, 38.0);
-                            let stop = egui::Button::new(big("Stop the tour")).min_size(tall(0.0));
-                            if !last && ui.add(stop).clicked() {
-                                choice = Some(Choice::Stop);
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let next = if last { "Finish" } else { "Next" };
-                                    let ink = match ui.visuals().dark_mode {
-                                        true => p.background,
-                                        false => Color32::WHITE,
-                                    };
-                                    let button =
-                                        egui::Button::new(strong(next).size(17.0).color(ink))
-                                            .fill(p.accent)
-                                            .min_size(tall(96.0));
-                                    if !away && ui.add(button).clicked() {
-                                        choice = Some(Choice::Next);
-                                    }
-                                    let back = egui::Button::new(big("Back")).min_size(tall(80.0));
-                                    if number > 0 && ui.add(back).clicked() {
-                                        choice = Some(Choice::Back);
-                                    }
-                                },
-                            );
-                        });
+                        // The same buttons whatever is shown above them.
+                        ui.push_id("tour-buttons", |ui| buttons(ui, number, away, &mut choice));
                     });
             });
         // Above everything else, and not hidden behind the screen it explains.
@@ -390,10 +639,7 @@ impl App {
             Choice::Back => Some(number.saturating_sub(1)),
         };
         match to {
-            Some(n) => {
-                self.tour = Some(Tour { step: n });
-                self.show_screen(STEPS[n].screen);
-            }
+            Some(n) => self.enter_step(n),
             None => {
                 self.tour = None;
                 self.say(
@@ -407,46 +653,137 @@ impl App {
     }
 }
 
-/// The four pieces of `screen` around `hole`.
-fn around(screen: Rect, hole: Rect) -> [Rect; 4] {
-    let hole = hole.intersect(screen);
-    [
-        Rect::from_min_max(screen.left_top(), Pos2::new(screen.right(), hole.top())),
-        Rect::from_min_max(
-            Pos2::new(screen.left(), hole.bottom()),
-            screen.right_bottom(),
-        ),
-        Rect::from_min_max(Pos2::new(screen.left(), hole.top()), hole.left_bottom()),
-        Rect::from_min_max(hole.right_top(), Pos2::new(screen.right(), hole.bottom())),
-    ]
+/// "Try it now", and whether it has been done.
+fn try_box(ui: &mut egui::Ui, text: &str, done: bool) {
+    let p = palette(ui);
+    egui::Frame::new()
+        .fill(p.accent_soft)
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(strong("Try it now").size(16.5).color(p.accent));
+            ui.label(egui::RichText::new(text).size(16.5));
+            if done {
+                ui.add_space(4.0);
+                ui.label(strong("✔ Well done. Press Next when you are ready.").size(16.5));
+            }
+        });
 }
 
-/// Where the card goes: beside what it points at, without covering it, or
-/// in the middle when it points at nothing.
-fn place_card(screen: Rect, target: Option<Rect>, size: Vec2) -> Pos2 {
+fn buttons(ui: &mut egui::Ui, number: usize, away: bool, choice: &mut Option<Choice>) {
+    let p = palette(ui);
+    ui.horizontal(|ui| {
+        let last = number + 1 == STEPS.len();
+        let big = |text: &str| egui::RichText::new(text).size(17.0);
+        let tall = |w: f32| Vec2::new(w, 38.0);
+        let stop = egui::Button::new(big("Stop the tour")).min_size(tall(0.0));
+        if !last && ui.add(stop).clicked() {
+            *choice = Some(Choice::Stop);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let next = if last { "Finish" } else { "Next" };
+            let ink = match ui.visuals().dark_mode {
+                true => p.background,
+                false => Color32::WHITE,
+            };
+            let button = egui::Button::new(strong(next).size(17.0).color(ink))
+                .fill(p.accent)
+                .min_size(tall(96.0));
+            if !away && ui.add(button).clicked() {
+                *choice = Some(Choice::Next);
+            }
+            let back = egui::Button::new(big("Back")).min_size(tall(80.0));
+            if number > 0 && ui.add(back).clicked() {
+                *choice = Some(Choice::Back);
+            }
+        });
+    });
+}
+
+/// A name on part of the screen.
+fn label(painter: &egui::Painter, screen: Rect, r: Rect, text: &str, at: [f32; 2], fill: Color32) {
+    let galley = painter.layout_no_wrap(
+        text.to_owned(),
+        egui::FontId::new(15.0, crate::theme::semibold()),
+        Color32::WHITE,
+    );
+    let middle = r.min + r.size() * Vec2::from(at);
+    let size = galley.size() + Vec2::new(16.0, 8.0);
+    let place = Rect::from_center_size(middle, size);
+    let place = place.translate(Vec2::new(
+        (screen.left() - place.left()).max(0.0) + (screen.right() - place.right()).min(0.0),
+        (screen.top() - place.top()).max(0.0) + (screen.bottom() - place.bottom()).min(0.0),
+    ));
+    painter.rect_filled(place, 12.0, fill);
+    painter.galley(place.min + Vec2::new(8.0, 4.0), galley, Color32::WHITE);
+}
+
+/// Pieces of `screen` that together cover all of it but the holes.
+fn outside(screen: Rect, holes: &[Rect]) -> Vec<Rect> {
+    let holes: Vec<Rect> = holes.iter().map(|h| h.intersect(screen)).collect();
+    let cuts = |a: f32, b: f32, edges: &dyn Fn(&Rect) -> [f32; 2]| {
+        let mut v = vec![a, b];
+        v.extend(holes.iter().flat_map(edges).filter(|x| *x > a && *x < b));
+        v.sort_by(f32::total_cmp);
+        v.dedup();
+        v
+    };
+    let xs = cuts(screen.left(), screen.right(), &|h| [h.left(), h.right()]);
+    let ys = cuts(screen.top(), screen.bottom(), &|h| [h.top(), h.bottom()]);
+    let mut parts = Vec::new();
+    for y in ys.windows(2) {
+        for x in xs.windows(2) {
+            let cell = Rect::from_min_max(Pos2::new(x[0], y[0]), Pos2::new(x[1], y[1]));
+            if !holes.iter().any(|h| h.contains(cell.center())) {
+                parts.push(cell);
+            }
+        }
+    }
+    parts
+}
+
+/// Where the card goes: beside what it points at, covering as little as it
+/// can of that and of everything in `clear`, or in the middle when it points
+/// at nothing.
+fn place_card(screen: Rect, target: Option<Rect>, clear: &[Rect], size: Vec2) -> Pos2 {
     let inner = screen.shrink(GAP);
     let middle = (screen.center() - size / 2.0).max(inner.min);
     let Some(t) = target else { return middle };
     let t = t.expand(6.0);
     let x_at = |x: f32| x.clamp(inner.left(), (inner.right() - size.x).max(inner.left()));
     let y_at = |y: f32| y.clamp(inner.top(), (inner.bottom() - size.y).max(inner.top()));
+    let at = |x: f32, y: f32| Pos2::new(x_at(x), y_at(y));
     let options = [
-        // Below, above, right, left.
-        Pos2::new(x_at(t.center().x - size.x / 2.0), t.bottom() + GAP),
-        Pos2::new(x_at(t.center().x - size.x / 2.0), t.top() - GAP - size.y),
-        Pos2::new(t.right() + GAP, y_at(t.center().y - size.y / 2.0)),
-        Pos2::new(t.left() - GAP - size.x, y_at(t.center().y - size.y / 2.0)),
+        // Below, above, right, left, then the corners of the screen.
+        at(t.center().x - size.x / 2.0, t.bottom() + GAP),
+        at(t.center().x - size.x / 2.0, t.top() - GAP - size.y),
+        at(t.right() + GAP, t.center().y - size.y / 2.0),
+        at(t.left() - GAP - size.x, t.center().y - size.y / 2.0),
+        at(inner.left(), inner.bottom()),
+        at(inner.right(), inner.bottom()),
+        at(inner.left(), inner.top()),
+        at(inner.right(), inner.top()),
+        // Inside something as big as the drawdown, at its bottom left.
+        at(t.left() + 2.0 * GAP, t.bottom() - size.y - 2.0 * GAP),
     ];
-    let fits = |p: &Pos2| inner.contains_rect(Rect::from_min_size(*p, size));
-    match options.into_iter().find(fits) {
-        Some(p) => p,
-        // Something as big as the drawdown: sit inside it, near the bottom
-        // left, away from the threading and treadling.
-        None => Pos2::new(
-            x_at(t.left() + 2.0 * GAP),
-            y_at(t.bottom() - size.y - 2.0 * GAP),
-        ),
+    let covered = |p: &Pos2| {
+        let card = Rect::from_min_size(*p, size);
+        let hidden = |r: &Rect| {
+            let o = card.intersect(*r);
+            if o.is_positive() { o.area() } else { 0.0 }
+        };
+        // Hiding what it points at is far worse than anything else.
+        hidden(&t) * 100.0 + clear.iter().map(hidden).sum::<f32>()
+    };
+    // The first of the least covering, so the usual places come first.
+    let mut best = options[0];
+    for p in options {
+        if covered(&p) + 1.0 < covered(&best) {
+            best = p;
+        }
     }
+    best
 }
 
 #[cfg(test)]
@@ -463,16 +800,47 @@ mod tests {
             Rect::from_min_size(Pos2::new(600.0, 740.0), Vec2::new(90.0, 40.0)),
             Rect::from_min_size(Pos2::new(1000.0, 60.0), Vec2::new(270.0, 700.0)),
         ] {
-            let card = Rect::from_min_size(place_card(screen, Some(t), size), size);
+            let card = Rect::from_min_size(place_card(screen, Some(t), &[], size), size);
             assert!(screen.contains_rect(card), "{card:?} is off screen");
             assert!(!card.intersects(t), "{card:?} covers {t:?}");
         }
     }
 
     #[test]
+    fn the_card_keeps_clear_of_what_the_step_talks_about() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 900.0));
+        let size = Vec2::new(436.0, 300.0);
+        // A button in a side panel at the right, and the panel around it.
+        let button = Rect::from_min_size(Pos2::new(1095.0, 530.0), Vec2::new(150.0, 40.0));
+        let panel = Rect::from_min_max(Pos2::new(1080.0, 52.0), Pos2::new(1360.0, 900.0));
+        let card = Rect::from_min_size(place_card(screen, Some(button), &[panel], size), size);
+        assert!(!card.intersects(panel), "{card:?}");
+    }
+
+    #[test]
     fn every_step_says_something() {
         for s in STEPS {
             assert!(!s.title.is_empty() && s.text.len() > 40, "{}", s.title);
+        }
+    }
+}
+
+#[cfg(test)]
+mod dim_tests {
+    use super::*;
+
+    #[test]
+    fn the_dimmed_pieces_cover_all_but_the_holes() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let holes = [
+            Rect::from_min_max(Pos2::new(10.0, 10.0), Pos2::new(30.0, 20.0)),
+            Rect::from_min_max(Pos2::new(50.0, 40.0), Pos2::new(90.0, 95.0)),
+        ];
+        let parts = outside(screen, &holes);
+        let area: f32 = parts.iter().map(|r| r.area()).sum();
+        assert!((area - (10_000.0 - 200.0 - 2200.0)).abs() < 0.01, "{area}");
+        for p in &parts {
+            assert!(holes.iter().all(|h| !h.intersect(*p).is_positive()));
         }
     }
 }

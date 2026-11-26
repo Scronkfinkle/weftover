@@ -643,10 +643,7 @@ fn going_ahead_of_the_tour_moves_it_on() {
             .position(|s| s.title == title)
             .unwrap()
     };
-    h.state_mut().tour = Some(crate::tour::Tour {
-        step: at("See it in 3D"),
-    });
-    h.state_mut().home = false;
+    h.state_mut().enter_step(at("See it in 3D"));
     h.run();
     h.key_press(Key::Num4);
     h.run_steps(3);
@@ -663,4 +660,43 @@ fn going_ahead_of_the_tour_moves_it_on() {
     h.get_by_label("Stop the tour").click();
     h.run_steps(3);
     assert!(h.state().tour.is_none());
+}
+
+#[test]
+fn tour_steps_set_up_what_they_show_and_notice_tries() {
+    let mut h = harness();
+    let at = |title: &str| {
+        crate::tour::STEPS
+            .iter()
+            .position(|s| s.title == title)
+            .unwrap()
+    };
+    h.state_mut().start_tour();
+    h.state_mut().enter_step(at("Drawing"));
+    h.run();
+    assert_eq!(h.state().ed.tool, Tool::Draw);
+    assert!(h.query_by_label_contains("Well done").is_none());
+    let p = find(&mut h, "Treadle 3, shaft 8");
+    click(&mut h, p);
+    h.get_by_label_contains("Well done");
+    h.get_by_label("Next").click();
+    h.run();
+    assert_eq!(h.state().ed.tool, Tool::Select);
+    for (title, tab) in [
+        ("The Threads tab", Tab::Threads),
+        ("The Color tab", Tab::Color),
+        ("The Blocks tab", Tab::Blocks),
+        ("The Details tab", Tab::Cloth),
+    ] {
+        h.state_mut().enter_step(at(title));
+        h.run();
+        assert!(h.state().tab == tab, "{title}");
+    }
+    // The map step zooms in until the draft is larger than the screen.
+    h.get_by_label("Show all").click();
+    h.run();
+    h.state_mut().enter_step(at("The map"));
+    h.run();
+    let (e, _) = h.state().canvas.visible_test();
+    assert!(e.len() < h.state().doc.draft().warp.len());
 }

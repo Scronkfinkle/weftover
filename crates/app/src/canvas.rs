@@ -415,6 +415,17 @@ impl Canvas {
         self.scroll = Vec2::new(end, pick);
     }
 
+    pub fn scroll(&self) -> Vec2 {
+        self.scroll
+    }
+
+    /// How much of the draft was on screen when last drawn, from 0 to 1.
+    pub fn shown_part(&self, d: &Draft) -> f32 {
+        self.visible.as_ref().map_or(1.0, |(e, p)| {
+            (e.len() * p.len()) as f32 / (d.warp.len() * d.weft.len()).max(1) as f32
+        })
+    }
+
     #[cfg(test)]
     pub fn visible_test(&self) -> (Range<usize>, Range<usize>) {
         self.visible.clone().expect("shown")
@@ -554,6 +565,16 @@ impl Canvas {
         self.before = Some((layout.drawdown, cell));
         self.visible = Some((layout.ends.clone(), layout.picks.clone()));
 
+        for (name, region) in [
+            ("threading", Region::Threading),
+            ("tieup", Region::Tieup),
+            ("treadling", Region::Treadling),
+            ("drawdown", Region::Drawdown),
+            ("warp-colors", Region::WarpColors),
+            ("weft-colors", Region::WeftColors),
+        ] {
+            crate::tour::spot(ui.ctx(), name, layout.rect(region));
+        }
         self.pointer(ui, &response, &layout, doc, ed);
         let hover = response
             .hover_pos()

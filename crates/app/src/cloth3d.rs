@@ -193,6 +193,11 @@ impl Cloth3d {
         }
     }
 
+    /// How washed the cloth is becoming, from 0 on the loom to 1.
+    pub fn washing(&self) -> f32 {
+        self.washing
+    }
+
     fn whole(&self) -> bool {
         self.show == Show::Whole
     }
@@ -355,18 +360,18 @@ impl App {
         let p = palette(ui);
         let title = format!("{} in 3D", c.title);
         self.place_bar(ui, &title, |_, ui| {
-            if ui
+            let turn = ui
                 .button("Turn over")
-                .on_hover_text("Look at the other side")
-                .clicked()
-            {
+                .on_hover_text("Look at the other side");
+            crate::tour::spot(ui.ctx(), "3d-turn", turn.rect);
+            if turn.clicked() {
                 c.yaw += std::f32::consts::PI;
             }
             if ui.button("Reset view").clicked() {
                 c.face();
             }
         });
-        egui::Panel::right("cloth-side")
+        let side = egui::Panel::right("cloth-side")
             .frame(egui::Frame::new().fill(p.panel).inner_margin(14))
             .exact_size(280.0)
             .resizable(false)
@@ -375,6 +380,7 @@ impl App {
                     .auto_shrink(false)
                     .show(ui, |ui| cloth_controls(ui, &mut c));
             });
+        crate::tour::spot(ui.ctx(), "3d-panel", side.response.rect);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.background))
             .show(ui, |ui| cloth_canvas(ui, &mut c, &mut self.cloth_version));
@@ -452,6 +458,7 @@ fn cloth_controls(ui: &mut egui::Ui, c: &mut Cloth3d) {
         ui.weak("This is too much cloth to draw as yarn, so it is a picture. Select a smaller part to see it washed.");
         return;
     }
+    let top = ui.cursor().top();
     heading(ui, "Finishing");
     ui.horizontal(|ui| {
         ui.label("On loom");
@@ -471,11 +478,12 @@ fn cloth_controls(ui: &mut egui::Ui, c: &mut Cloth3d) {
         } else {
             "Back on the loom"
         });
-        crate::tour::spot(ui.ctx(), "3d-wash", r.rect);
         if r.clicked() {
             c.washing = if on_loom { 1.0 } else { 0.0 };
         }
     });
+    let finishing = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
+    crate::tour::spot(ui.ctx(), "3d-wash", finishing);
     if c.piece().is_some_and(|p| p.settling.is_some()) {
         ui.weak("Working out how it settles…");
     }
@@ -572,6 +580,8 @@ fn cloth_canvas(ui: &mut egui::Ui, c: &mut Cloth3d, counter: &mut u64) {
     let (rect, r) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Cloth in 3D"));
     crate::tour::spot(ui.ctx(), "3d-view", rect);
+    // Where the cloth itself usually is.
+    crate::tour::spot(ui.ctx(), "3d-middle", rect.shrink2(rect.size() * 0.2));
     let slide = r.dragged_by(egui::PointerButton::Secondary)
         || r.dragged_by(egui::PointerButton::Middle)
         || r.dragged() && ui.input(|i| i.modifiers.shift);

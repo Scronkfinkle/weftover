@@ -301,3 +301,62 @@ pub fn segmented<T: PartialEq + Copy>(
         });
     changed
 }
+
+/// Tabs over a page: the open one is filled and underlined, so it reads as
+/// the page below it.
+pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    let p = palette(ui);
+    let mut changed = false;
+    let width = ui.available_width();
+    let each = width / options.len() as f32;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let height = font.size * 2.4;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        Stroke::new(1.0, p.line),
+    );
+    for (i, (option, text)) in options.iter().enumerate() {
+        let r = egui::Rect::from_min_size(
+            rect.min + Vec2::new(i as f32 * each, 0.0),
+            Vec2::new(each, height),
+        )
+        .shrink2(Vec2::new(1.0, 0.0));
+        let response = ui
+            .interact(r, ui.scope_id().with(("tab", i)), egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let on = value == option;
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, *text));
+        let top = egui::CornerRadius {
+            nw: 8,
+            ne: 8,
+            sw: 0,
+            se: 0,
+        };
+        let (fill, ink, family) = match (on, response.hovered()) {
+            (true, _) => (p.accent_soft, p.accent, semibold()),
+            (false, true) => (p.line, p.ink, FontFamily::Proportional),
+            (false, false) => (p.control, p.ink, FontFamily::Proportional),
+        };
+        // A closed tab is a little shorter, as if behind the open one.
+        let shape = if on { r } else { r.with_min_y(r.top() + 4.0) };
+        ui.painter().rect_filled(shape, top, fill);
+        if on {
+            let line = egui::Rect::from_min_max(egui::pos2(r.left(), r.bottom() - 3.0), r.max);
+            ui.painter().rect_filled(line, 0.0, p.accent);
+        }
+        ui.painter().text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            *text,
+            egui::FontId::new(font.size, family),
+            ink,
+        );
+        if response.clicked() && !on {
+            *value = *option;
+            changed = true;
+        }
+    }
+    changed
+}

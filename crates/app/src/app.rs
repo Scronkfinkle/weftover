@@ -56,7 +56,7 @@ pub enum Cmd {
     Tour,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
     Threads,
     Color,

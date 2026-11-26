@@ -42,10 +42,11 @@ impl App {
         egui::Panel::top("top")
             .frame(bar)
             .show(ui, |ui| self.top_bar(ui));
-        egui::Panel::bottom("bottom")
+        let bottom = egui::Panel::bottom("bottom")
             .frame(bar)
             .exact_size(96.0)
             .show(ui, |ui| self.bottom_bar(ui));
+        crate::tour::spot(ui.ctx(), "bottom-bar", bottom.response.rect);
         egui::Panel::left("side")
             .frame(Frame::new().fill(p.panel).inner_margin(12))
             .default_size(296.0)
@@ -172,15 +173,19 @@ impl App {
                 self.ed.back = !self.ed.back;
             }
             ui.separator();
+            let mut zoom = egui::Rect::NOTHING;
             for (icon, text, c) in [
                 (Icon::Minus, "Smaller", Cmd::ZoomOut),
                 (Icon::Plus, "Larger", Cmd::ZoomIn),
                 (Icon::Fit, "Show all", Cmd::Fit),
             ] {
-                if tool_button(ui, icon, text, "", false, true).clicked() {
+                let r = tool_button(ui, icon, text, "", false, true);
+                zoom = zoom.union(r.rect);
+                if r.clicked() {
                     chosen = Some(c);
                 }
             }
+            crate::tour::spot(ui.ctx(), "zoom", zoom);
         });
         if let Some(c) = chosen {
             self.run(&ui.ctx().clone(), c);
@@ -313,8 +318,10 @@ impl App {
             (Tab::Cloth, "Details"),
         ];
         let top = ui.cursor().top();
-        segmented(ui, &mut self.tab, &tabs, true);
-        crate::tour::spot(ui.ctx(), "tabs", ui.max_rect().with_min_y(top));
+        crate::theme::tabs(ui, &mut self.tab, &tabs);
+        crate::tour::spot(ui.ctx(), "tabs", between(ui, top));
+        let page = ui.max_rect().with_min_y(ui.cursor().top());
+        crate::tour::spot(ui.ctx(), "tab-page", page);
         ui.add_space(2.0);
         let tab = self.tab;
         ScrollArea::vertical()

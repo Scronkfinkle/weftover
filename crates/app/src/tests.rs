@@ -37,6 +37,14 @@ fn find(h: &mut Harness<'_, App>, want: &str) -> egui::Pos2 {
     panic!("nothing on screen says {want}");
 }
 
+/// Clicks where something keeps moving, so the screen never settles.
+fn press(h: &mut Harness<'_, App>, p: egui::Pos2) {
+    h.drag_at(p);
+    h.step();
+    h.drop_at(p);
+    h.run_steps(3);
+}
+
 fn click(h: &mut Harness<'_, App>, p: egui::Pos2) {
     h.drag_at(p);
     h.step();
@@ -439,11 +447,12 @@ fn the_3d_view_opens_and_closes() {
     assert_eq!(h.state().places, [Place::Cloth]);
     h.get_by_label("Ends 5–20, picks 3–30");
     for label in [
-        "Whole cloth",
+        "Whole cloth, 56 × 56",
         "Back on the loom",
         "Hang",
         "Drape",
-        "Selection",
+        "Small piece",
+        "Your selection, 16 × 28",
         "Turn over",
         "Flat",
     ] {
@@ -566,4 +575,92 @@ fn everything_draws_small_and_with_the_largest_text() {
             h.state_mut().back();
         }
     }
+}
+
+#[test]
+fn the_3d_map_chooses_the_piece_shown() {
+    let mut h = harness();
+    let mut d = Draft::sample();
+    weftover_core::ops::resize(&mut d, Axis::Warp, 300);
+    weftover_core::ops::resize(&mut d, Axis::Weft, 200);
+    h.state_mut().load(d, None);
+    h.run();
+    h.key_press(Key::Num4);
+    h.run_steps(3);
+    // Nothing selected: a medium piece from the middle, not the whole cloth.
+    h.get_by_label("Ends 103–198, picks 53–148");
+    let map = h.get_by_label("Map of the cloth").rect();
+    // End 1 is on the right, so the left of the map is the last ends.
+    press(&mut h, map.left_center() + egui::vec2(2.0, 0.0));
+    h.run_steps(3);
+    h.get_by_label("Ends 205–300, picks 53–148");
+    h.get_by_label("Whole cloth, 300 × 200").click();
+    h.run_steps(3);
+    h.get_by_label("Ends 1–300, picks 1–200");
+    // A click on the map goes back to looking closely.
+    press(&mut h, map.right_top() + egui::vec2(-20.0, 4.0));
+    h.run_steps(3);
+    h.get_by_label("Ends 1–96, picks 1–96");
+}
+
+#[test]
+fn the_tour_walks_through_every_step() {
+    let mut h = harness();
+    h.state_mut().home = true;
+    h.run();
+    h.get_by_label("Take the tour").click();
+    h.run_steps(3);
+    let steps = crate::tour::STEPS;
+    for (i, step) in steps.iter().enumerate() {
+        assert_eq!(h.state().tour.as_ref().map(|t| t.step), Some(i));
+        assert_eq!(h.state().screen(), step.screen, "{}", step.title);
+        h.get_by_label(step.title);
+        if let Some(spot) = step.spot {
+            let found = h
+                .ctx
+                .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("tour-spot", spot))));
+            assert!(found.is_some(), "{} points at nothing", step.title);
+        }
+        let next = if i + 1 == steps.len() {
+            "Finish"
+        } else {
+            "Next"
+        };
+        h.get_by_label(next).click();
+        h.run_steps(3);
+    }
+    assert!(h.state().tour.is_none());
+    assert!(h.state().settings.toured);
+}
+
+#[test]
+fn going_ahead_of_the_tour_moves_it_on() {
+    let mut h = harness();
+    h.state_mut().start_tour();
+    let at = |title: &str| {
+        crate::tour::STEPS
+            .iter()
+            .position(|s| s.title == title)
+            .unwrap()
+    };
+    h.state_mut().tour = Some(crate::tour::Tour {
+        step: at("See it in 3D"),
+    });
+    h.state_mut().home = false;
+    h.run();
+    h.key_press(Key::Num4);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().tour.as_ref().unwrap().step,
+        at("Choose what to see")
+    );
+    // Leaving the tour's screen offers the way back.
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("Go to the 3D view").click();
+    h.run_steps(3);
+    assert_eq!(h.state().places, [Place::Cloth]);
+    h.get_by_label("Stop the tour").click();
+    h.run_steps(3);
+    assert!(h.state().tour.is_none());
 }

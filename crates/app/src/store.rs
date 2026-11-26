@@ -18,6 +18,8 @@ pub struct Settings {
     /// Steps larger than normal text.
     pub larger: u8,
     pub recent: Vec<PathBuf>,
+    /// The tour has been offered once already.
+    pub toured: bool,
 }
 
 impl Settings {
@@ -28,6 +30,7 @@ impl Settings {
         {
             match line.split_once('=') {
                 Some(("dark", v)) => s.dark = v == "true",
+                Some(("toured", v)) => s.toured = v == "true",
                 Some(("larger", v)) => s.larger = v.parse().unwrap_or(0).min(MAX_LARGER),
                 Some(("recent", v)) if s.recent.len() < MAX_RECENT => s.recent.push(v.into()),
                 _ => {}
@@ -38,7 +41,10 @@ impl Settings {
 
     /// Losing settings is not worth interrupting anyone for.
     pub fn save(&self, dir: &Path) {
-        let mut text = format!("dark={}\nlarger={}\n", self.dark, self.larger);
+        let mut text = format!(
+            "dark={}\nlarger={}\ntoured={}\n",
+            self.dark, self.larger, self.toured
+        );
         for p in self
             .recent
             .iter()

@@ -13,6 +13,7 @@ enum Choice {
     Recover(usize),
     Discard(usize),
     Forget(usize),
+    NoTour,
 }
 
 impl App {
@@ -57,6 +58,15 @@ impl App {
             }
             Some(Choice::Discard(i)) => {
                 self.dialog = Some(Dialog::Discard(self.found[i].clone()));
+            }
+            Some(Choice::NoTour) => {
+                self.settings.toured = true;
+                self.save_settings();
+                self.say(
+                    "You can take the tour any time from the Help menu.",
+                    false,
+                    false,
+                );
             }
             Some(Choice::Forget(i)) => {
                 self.settings.recent.remove(i);
@@ -136,6 +146,29 @@ impl App {
             }
             ui.add_space(10.0);
         }
+        if !self.settings.toured && self.tour.is_none() {
+            let p = palette(ui);
+            Frame::new()
+                .fill(p.accent_soft)
+                .corner_radius(10)
+                .inner_margin(16)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(strong("New to Weftover?").size(19.0));
+                    ui.label("A short tour shows you around, one thing at a time. It takes a few minutes, and you can stop whenever you like.");
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if theme::primary(ui, "Take the tour").clicked() {
+                            *choice = Some(Choice::Run(Cmd::Tour));
+                        }
+                        if ui.button("Not now").clicked() {
+                            *choice = Some(Choice::NoTour);
+                        }
+                    });
+                });
+            ui.add_space(12.0);
+        }
+        let top = ui.cursor().top();
         ui.columns(4, |c| {
             for (ui, (title, about, cmd)) in c.iter_mut().zip([
                 (
@@ -152,6 +185,17 @@ impl App {
                 }
             }
         });
+        let cards = ui.min_rect().with_min_y(top);
+        crate::tour::spot(ui.ctx(), "home-cards", cards);
+        ui.add_space(6.0);
+        if self.settings.toured
+            && ui
+                .link("Take the tour of Weftover")
+                .on_hover_text("A walk around the program, one thing at a time")
+                .clicked()
+        {
+            *choice = Some(Choice::Run(Cmd::Tour));
+        }
         if self.settings.recent.is_empty() {
             return;
         }

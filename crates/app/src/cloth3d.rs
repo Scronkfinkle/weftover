@@ -19,15 +19,29 @@ const PICTURE: usize = 2048;
 const WASH_SECONDS: f32 = 2.5;
 /// Least and most time per frame spent working out how the cloth settles.
 const WORK: [f32; 2] = [0.01, 0.1];
-/// Threads each way when there is nothing better to show.
-const DETAIL: usize = 48;
+/// Threads each way in the pieces that can be shown, and their names.
+const PIECES: [(usize, &str); 3] = [
+    (48, "Small piece"),
+    (96, "Medium piece"),
+    (192, "Large piece"),
+];
+/// Tallest the map of the whole cloth may be.
+const MAP_HEIGHT: f32 = 170.0;
 
 pub struct Cloth3d {
     draft: Draft,
     title: String,
-    part: Part,
-    whole: bool,
-    /// The part, then the whole, once shown.
+    show: Show,
+    /// What was selected when the view opened.
+    selection: Option<(Range<usize>, Range<usize>)>,
+    /// Middle of the piece, in ends and picks.
+    middle: [f32; 2],
+    /// Threads each way in the last piece chosen.
+    piece_size: usize,
+    /// The map is being dragged, so the piece waits until it is let go.
+    choosing: bool,
+    map: Option<egui::TextureHandle>,
+    /// A part, then the whole, once shown.
     parts: [Option<Piece>; 2],
     yarn: Yarn,
     pose: Pose,
@@ -48,15 +62,19 @@ pub struct Cloth3d {
     scene: Arc<Mutex<Scene>>,
 }
 
-/// The part of the cloth that can be shown by itself.
-struct Part {
-    name: &'static str,
-    ends: Range<usize>,
-    picks: Range<usize>,
+/// What the view shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Show {
+    Selection,
+    /// A square piece this many threads each way, or less where the cloth is smaller.
+    Piece(usize),
+    Whole,
 }
 
 /// Something to draw.
 struct Piece {
+    ends: Range<usize>,
+    picks: Range<usize>,
     size: [f32; 2],
     cloth: Cloth,
     /// Still being worked out; until then it can only be shown on the loom.
@@ -68,13 +86,17 @@ impl Piece {
         let size = [ends.len() as f32, picks.len() as f32];
         if ends.len() * picks.len() > MAX_CROSSINGS {
             return Self {
+                ends: ends.clone(),
+                picks: picks.clone(),
                 size,
                 cloth: Cloth::Picture(Arc::new(picture(d, ends, picks))),
                 settling: None,
             };
         }
-        let settling = Settling::new(d, ends, picks);
+        let settling = Settling::new(d, ends.clone(), picks.clone());
         Self {
+            ends,
+            picks,
             size,
             cloth: Cloth::Yarn(Arc::new(settling.threads())),
             settling: Some(settling),
@@ -100,20 +122,33 @@ impl Piece {
     }
 }
 
-/// `side` threads around the middle of `len`.
-fn middle(side: usize, len: usize) -> Range<usize> {
+/// `side` threads around `middle`, kept within `len`.
+fn around(middle: f32, side: usize, len: usize) -> Range<usize> {
     let side = side.min(len);
-    let start = (len - side) / 2;
+    let start = (middle - side as f32 / 2.0)
+        .round()
+        .clamp(0.0, (len - side) as f32) as usize;
     start..start + side
 }
 
+/// The pieces worth offering for a cloth this size: smaller than the whole.
+fn pieces(d: &Draft) -> impl Iterator<Item = (usize, &'static str)> {
+    let long = d.warp.len().max(d.weft.len());
+    PIECES.into_iter().filter(move |(n, _)| *n < long)
+}
+
 impl Cloth3d {
-    fn new(draft: Draft, title: String, part: Part, scene: Arc<Mutex<Scene>>) -> Self {
+    fn new(draft: Draft, title: String, scene: Arc<Mutex<Scene>>) -> Self {
+        let middle = [draft.warp.len() as f32 / 2.0, draft.weft.len() as f32 / 2.0];
         let mut view = Self {
             draft,
             title,
-            part,
-            whole: false,
+            show: Show::Whole,
+            selection: None,
+            middle,
+            piece_size: PIECES[1].0,
+            choosing: false,
+            map: None,
             parts: [None, None],
             yarn: Yarn {
                 warp: 0.8,
@@ -134,8 +169,45 @@ impl Cloth3d {
             version: 0,
             scene,
         };
+        view.choose(Show::Piece(PIECES[1].0));
         view.face();
         view
+    }
+
+    /// Shows this, or the nearest thing to it there is.
+    fn choose(&mut self, show: Show) {
+        self.show = match show {
+            Show::Selection if self.selection.is_none() => Show::Whole,
+            Show::Piece(n) => match pieces(&self.draft)
+                .map(|(m, _)| m)
+                .filter(|m| *m <= n)
+                .last()
+            {
+                Some(m) => Show::Piece(m),
+                None => Show::Whole,
+            },
+            show => show,
+        };
+        if let Show::Piece(n) = self.show {
+            self.piece_size = n;
+        }
+    }
+
+    fn whole(&self) -> bool {
+        self.show == Show::Whole
+    }
+
+    /// The ends and picks shown.
+    fn ranges(&self) -> (Range<usize>, Range<usize>) {
+        let (ends, picks) = (self.draft.warp.len(), self.draft.weft.len());
+        match (self.show, &self.selection) {
+            (Show::Selection, Some(s)) => s.clone(),
+            (Show::Piece(n), _) => (
+                around(self.middle[0], n, ends),
+                around(self.middle[1], n, picks),
+            ),
+            _ => (0..ends, 0..picks),
+        }
     }
 
     /// The view to start from.
@@ -155,23 +227,29 @@ impl Cloth3d {
     }
 
     fn piece(&self) -> Option<&Piece> {
-        self.parts[usize::from(self.whole)].as_ref()
+        self.parts[usize::from(self.whole())].as_ref()
     }
 
     /// `frame` is how long the last frame took, in seconds.
     fn prepare(&mut self, frame: f32) {
-        let d = &self.draft;
-        let piece = self.parts[usize::from(self.whole)].get_or_insert_with(|| match self.whole {
-            true => Piece::new(d, 0..d.warp.len(), 0..d.weft.len()),
-            false => Piece::new(d, self.part.ends.clone(), self.part.picks.clone()),
-        });
+        let (ends, picks) = self.ranges();
+        let slot = &mut self.parts[usize::from(self.whole())];
+        let stale = slot
+            .as_ref()
+            .is_none_or(|p| p.ends != ends || p.picks != picks);
+        // While the map is dragged, the last piece stays until it is let go.
+        if stale && (!self.choosing || slot.is_none()) {
+            *slot = Some(Piece::new(&self.draft, ends, picks));
+            self.shown = None;
+        }
+        let Some(piece) = slot else { return };
         // Where drawing is slow anyway, a longer pause goes unnoticed.
         let time = (frame / 2.0).clamp(WORK[0], WORK[1]);
         piece.work(Duration::from_secs_f32(time));
         // The longer side is 2 units, whatever the thread count.
         let long = piece.size[0].max(piece.size[1]);
         let size = piece.size.map(|s| s / long * 2.0);
-        let shown = Some((self.whole, piece.settling.is_some()));
+        let shown = Some((self.show == Show::Whole, piece.settling.is_some()));
         if size != self.size {
             self.size = size;
             self.sheet = None;
@@ -237,44 +315,34 @@ fn picture(d: &Draft, ends: Range<usize>, picks: Range<usize>) -> Picture {
 }
 
 impl App {
-    /// Opens the 3D view of this draft: the selection, or what is on screen.
+    /// Opens the 3D view of this draft: the selection, or a piece from the
+    /// middle of the cloth.
     pub fn open_cloth(&mut self) {
         let d = self.doc.draft().clone();
+        let (ends, picks) = (d.warp.len(), d.weft.len());
         let selection = &self.ed.selection;
         let chosen = |axis: Axis, len: usize| {
             let r = selection.get(axis).clone().unwrap_or(0..len);
             r.start.min(len - 1)..r.end.clamp(r.start.min(len - 1) + 1, len)
         };
-        let part = if selection.warp.is_some() || selection.weft.is_some() {
-            Part {
-                name: "Selection",
-                ends: chosen(Axis::Warp, d.warp.len()),
-                picks: chosen(Axis::Weft, d.weft.len()),
-            }
+        let selected = (selection.warp.is_some() || selection.weft.is_some())
+            .then(|| (chosen(Axis::Warp, ends), chosen(Axis::Weft, picks)));
+        // The middle of the cloth, away from borders, unless chosen otherwise.
+        let mut view = Cloth3d::new(d, self.name(), self.scene.clone());
+        if let Some(s) = selected {
+            view.selection = Some(s);
+            view.choose(Show::Selection);
         } else {
-            let (ends, picks) = self.canvas.in_view(&d);
-            let (ends, picks) = match ends.is_empty() || picks.is_empty() {
-                true => (0..d.warp.len(), 0..d.weft.len()),
-                false => (ends, picks),
-            };
-            Part {
-                name: "On screen",
-                ends: ends.start..ends.end.min(d.warp.len()),
-                picks: picks.start..picks.end.min(d.weft.len()),
-            }
-        };
-        self.cloth = Some(Cloth3d::new(d, self.name(), part, self.scene.clone()));
+            view.choose(Show::Piece(PIECES[1].0));
+        }
+        self.cloth = Some(view);
         self.visit(Place::Cloth);
     }
 
     /// Opens the 3D view of something that is not the current draft.
     pub fn open_cloth_of(&mut self, d: Draft, title: &str) {
-        let part = Part {
-            name: "Detail",
-            ends: middle(DETAIL, d.warp.len()),
-            picks: middle(DETAIL, d.weft.len()),
-        };
-        let view = Cloth3d::new(d, title.to_owned(), part, self.scene.clone());
+        let mut view = Cloth3d::new(d, title.to_owned(), self.scene.clone());
+        view.choose(Show::Piece(PIECES[0].0));
         self.cloth = Some(view);
         self.visit(Place::Cloth);
     }
@@ -315,15 +383,30 @@ impl App {
 }
 
 fn cloth_controls(ui: &mut egui::Ui, c: &mut Cloth3d) {
-    heading(ui, "Show");
-    let shows = [(false, c.part.name), (true, "Whole cloth")];
-    if segmented(ui, &mut c.whole, &shows, true) {
+    heading(ui, "What to show");
+    let top = ui.cursor().top();
+    map(ui, c);
+    let mut show = c.show;
+    let mut options: Vec<(Show, String)> = Vec::new();
+    if let Some((e, p)) = &c.selection {
+        options.push((
+            Show::Selection,
+            format!("Your selection, {} × {}", e.len(), p.len()),
+        ));
+    }
+    for (n, name) in pieces(&c.draft) {
+        options.push((Show::Piece(n), name.to_owned()));
+    }
+    let (ends, picks) = (c.draft.warp.len(), c.draft.weft.len());
+    options.push((Show::Whole, format!("Whole cloth, {ends} × {picks}")));
+    for (option, text) in options {
+        ui.radio_value(&mut show, option, text);
+    }
+    if show != c.show {
+        c.choose(show);
         c.face();
     }
-    let (ends, picks) = match c.whole {
-        true => (0..c.draft.warp.len(), 0..c.draft.weft.len()),
-        false => (c.part.ends.clone(), c.part.picks.clone()),
-    };
+    let (ends, picks) = c.ranges();
     ui.weak(format!(
         "Ends {}–{}, picks {}–{}",
         ends.start + 1,
@@ -331,8 +414,11 @@ fn cloth_controls(ui: &mut egui::Ui, c: &mut Cloth3d) {
         picks.start + 1,
         picks.end
     ));
-    if !c.whole && c.part.name == "On screen" {
-        ui.weak("Select part of the cloth before opening 3D to see just that.");
+    let width = ui.max_rect().x_range();
+    let choices = egui::Rect::from_x_y_ranges(width, top..=ui.cursor().top());
+    crate::tour::spot(ui.ctx(), "3d-map", choices);
+    if c.whole() && pieces(&c.draft).next().is_some() {
+        ui.label("To look closely, click the part you want on the map. A piece settles and washes much faster than the whole cloth.");
     }
 
     heading(ui, "Movement");
@@ -380,14 +466,13 @@ fn cloth_controls(ui: &mut egui::Ui, c: &mut Cloth3d) {
     });
     ui.horizontal(|ui| {
         let on_loom = c.washing < 0.5;
-        if ui
-            .button(if on_loom {
-                "Wash it"
-            } else {
-                "Back on the loom"
-            })
-            .clicked()
-        {
+        let r = ui.button(if on_loom {
+            "Wash it"
+        } else {
+            "Back on the loom"
+        });
+        crate::tour::spot(ui.ctx(), "3d-wash", r.rect);
+        if r.clicked() {
             c.washing = if on_loom { 1.0 } else { 0.0 };
         }
     });
@@ -403,9 +488,90 @@ fn cloth_controls(ui: &mut egui::Ui, c: &mut Cloth3d) {
     ui.add(Slider::new(&mut c.yarn.weft, 0.3..=1.2).step_by(0.05));
 }
 
+/// The whole cloth, with the part shown outlined. Clicking or dragging on it
+/// moves the piece there.
+fn map(ui: &mut egui::Ui, c: &mut Cloth3d) {
+    let (ends, picks) = (c.draft.warp.len() as f32, c.draft.weft.len() as f32);
+    let room = Vec2::new(ui.available_width(), MAP_HEIGHT);
+    let scale = (room.x / ends).min(room.y / picks);
+    let size = Vec2::new((ends * scale).max(24.0), (picks * scale).max(24.0)).round();
+    let (outer, _) = ui.allocate_exact_size(Vec2::new(room.x, size.y), Sense::hover());
+    let rect = egui::Rect::from_center_size(outer.center(), size);
+    let r = ui
+        .interact(rect, ui.scope_id().with("map"), Sense::click_and_drag())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Click the part of the cloth you want to see");
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Map of the cloth"));
+    let texture = c.map.get_or_insert_with(|| {
+        let px = [size.x as usize, size.y as usize];
+        let img = render::thumbnail(&c.draft, View::Color, false, px[0], px[1]);
+        let img = egui::ColorImage::from_rgb(px, &img.rgb);
+        ui.ctx()
+            .load_texture("cloth-map", img, egui::TextureOptions::LINEAR)
+    });
+    let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+    ui.painter()
+        .image(texture.id(), rect, uv, egui::Color32::WHITE);
+    let p = palette(ui);
+    ui.painter().rect_stroke(
+        rect,
+        0.0,
+        egui::Stroke::new(1.0, p.line),
+        egui::StrokeKind::Outside,
+    );
+    // End 1 is on the right, as in the draft.
+    let (e, k) = c.ranges();
+    let part = egui::Rect::from_min_max(
+        egui::pos2(
+            rect.right() - e.end as f32 / ends * rect.width(),
+            rect.top() + k.start as f32 / picks * rect.height(),
+        ),
+        egui::pos2(
+            rect.right() - e.start as f32 / ends * rect.width(),
+            rect.top() + k.end as f32 / picks * rect.height(),
+        ),
+    );
+    if !c.whole() {
+        // Dim what is not shown.
+        let shade = egui::Color32::from_black_alpha(110);
+        for (a, b) in [
+            (rect.left_top(), egui::pos2(rect.right(), part.top())),
+            (egui::pos2(rect.left(), part.bottom()), rect.right_bottom()),
+            (egui::pos2(rect.left(), part.top()), part.left_bottom()),
+            (part.right_top(), egui::pos2(rect.right(), part.bottom())),
+        ] {
+            ui.painter()
+                .rect_filled(egui::Rect::from_min_max(a, b), 0.0, shade);
+        }
+        for (width, color) in [
+            (4.0, egui::Color32::WHITE),
+            (2.0, egui::Color32::from_rgb(200, 50, 40)),
+        ] {
+            ui.painter().rect_stroke(
+                part,
+                0.0,
+                egui::Stroke::new(width, color),
+                egui::StrokeKind::Middle,
+            );
+        }
+    }
+    if let Some(at) = r.interact_pointer_pos() {
+        if c.show != Show::Piece(c.piece_size) {
+            c.choose(Show::Piece(c.piece_size));
+            c.face();
+        }
+        c.middle = [
+            ((rect.right() - at.x) / rect.width() * ends).clamp(0.0, ends),
+            ((at.y - rect.top()) / rect.height() * picks).clamp(0.0, picks),
+        ];
+    }
+    c.choosing = r.dragged();
+}
+
 fn cloth_canvas(ui: &mut egui::Ui, c: &mut Cloth3d, counter: &mut u64) {
     let (rect, r) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Cloth in 3D"));
+    crate::tour::spot(ui.ctx(), "3d-view", rect);
     let slide = r.dragged_by(egui::PointerButton::Secondary)
         || r.dragged_by(egui::PointerButton::Middle)
         || r.dragged() && ui.input(|i| i.modifiers.shift);

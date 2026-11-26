@@ -18,6 +18,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod tour;
 #[cfg(target_arch = "wasm32")]
 mod web;
 

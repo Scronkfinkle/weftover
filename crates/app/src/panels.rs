@@ -19,6 +19,15 @@ pub struct Facts {
     colors: Vec<(usize, usize, usize)>,
 }
 
+/// The width of `ui`, from `top` down to what was drawn last.
+fn between(ui: &egui::Ui, top: f32) -> egui::Rect {
+    let r = ui.max_rect();
+    egui::Rect::from_x_y_ranges(
+        r.x_range(),
+        top..=ui.cursor().top() - ui.spacing().item_spacing.y,
+    )
+}
+
 pub fn span_name(axis: Axis, r: &Range<usize>) -> String {
     let name = if axis == Axis::Warp { "Ends" } else { "Picks" };
     format!("{name} {}–{}", r.start + 1, r.end)
@@ -55,42 +64,43 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let mut chosen = None;
         ui.horizontal(|ui| {
-            if tool_button(
+            let r = tool_button(
                 ui,
                 Icon::Home,
                 "Start screen",
                 "Your draft stays open",
                 false,
                 true,
-            )
-            .clicked()
-            {
+            );
+            crate::tour::spot(ui.ctx(), "home", r.rect);
+            if r.clicked() {
                 chosen = Some(Cmd::Home);
             }
             ui.separator();
-            ui.scope(|ui| {
+            let r = ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 // A menu bar takes all the width it is offered.
                 ui.set_max_width(262.0);
                 self.menus(ui, &mut chosen);
             });
+            crate::tour::spot(ui.ctx(), "menus", r.response.rect);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if tool_button(
+                let r = tool_button(
                     ui,
                     Icon::Cube,
                     "See in 3D",
                     "The yarn, and the cloth after washing (4)",
                     false,
                     true,
-                )
-                .clicked()
-                {
+                );
+                crate::tour::spot(ui.ctx(), "see-3d", r.rect);
+                if r.clicked() {
                     chosen = Some(Cmd::Cloth3d);
                 }
-                if primary(ui, "Choose a weave structure")
-                    .on_hover_text("Browse twills, lace, overshot and the rest (Ctrl+L)")
-                    .clicked()
-                {
+                let r = primary(ui, "Choose a weave structure")
+                    .on_hover_text("Browse twills, lace, overshot and the rest (Ctrl+L)");
+                crate::tour::spot(ui.ctx(), "weaves", r.rect);
+                if r.clicked() {
                     chosen = Some(Cmd::Weaves);
                 }
                 let mark = if self.doc.is_dirty() {
@@ -121,22 +131,29 @@ impl App {
                     Tool::Select,
                 ),
             ] {
-                if tool_button(ui, icon, text, hint, self.ed.tool == tool, true).clicked() {
+                let r = tool_button(ui, icon, text, hint, self.ed.tool == tool, true);
+                crate::tour::spot(ui.ctx(), text, r.rect);
+                if r.clicked() {
                     self.ed.tool = tool;
                 }
             }
             ui.separator();
-            if tool_button(ui, Icon::Save, "Save", "Ctrl+S", false, true).clicked() {
+            let save = tool_button(ui, Icon::Save, "Save", "Ctrl+S", false, true);
+            crate::tour::spot(ui.ctx(), "save", save.rect);
+            if save.clicked() {
                 chosen = Some(Cmd::Save);
             }
-            if tool_button(ui, Icon::Undo, "Undo", "Ctrl+Z", false, self.doc.can_undo()).clicked() {
+            let undo = tool_button(ui, Icon::Undo, "Undo", "Ctrl+Z", false, self.doc.can_undo());
+            if undo.clicked() {
                 chosen = Some(Cmd::Undo);
             }
-            if tool_button(ui, Icon::Redo, "Redo", "Ctrl+Y", false, self.doc.can_redo()).clicked() {
+            let redo = tool_button(ui, Icon::Redo, "Redo", "Ctrl+Y", false, self.doc.can_redo());
+            crate::tour::spot(ui.ctx(), "undo", undo.rect.union(redo.rect));
+            if redo.clicked() {
                 chosen = Some(Cmd::Redo);
             }
             ui.separator();
-            ui.allocate_ui_with_layout(
+            let views = ui.allocate_ui_with_layout(
                 Vec2::new(212.0, 36.0),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
@@ -149,7 +166,9 @@ impl App {
                 },
             );
             let hint = "Show the back of the cloth";
-            if tool_button(ui, Icon::Flip, "Underside", hint, self.ed.back, true).clicked() {
+            let flip = tool_button(ui, Icon::Flip, "Underside", hint, self.ed.back, true);
+            crate::tour::spot(ui.ctx(), "views", views.response.rect.union(flip.rect));
+            if flip.clicked() {
                 self.ed.back = !self.ed.back;
             }
             ui.separator();
@@ -271,6 +290,10 @@ impl App {
                 }
             });
             ui.menu_button("Help", |ui| {
+                ui.set_min_width(180.0);
+                if item(ui, true, "Take the tour", "") {
+                    *chosen = Some(Cmd::Tour);
+                }
                 if item(ui, true, "Mouse and keys", "") {
                     *chosen = Some(Cmd::Shortcuts);
                 }
@@ -279,7 +302,9 @@ impl App {
     }
 
     fn side_panel(&mut self, ui: &mut egui::Ui) {
+        let top = ui.cursor().top();
         self.canvas.show_overview(ui, &self.doc, &self.ed);
+        crate::tour::spot(ui.ctx(), "overview", between(ui, top));
         ui.add_space(4.0);
         let tabs = [
             (Tab::Threads, "Threads"),
@@ -287,7 +312,9 @@ impl App {
             (Tab::Blocks, "Blocks"),
             (Tab::Cloth, "Details"),
         ];
+        let top = ui.cursor().top();
         segmented(ui, &mut self.tab, &tabs, true);
+        crate::tour::spot(ui.ctx(), "tabs", ui.max_rect().with_min_y(top));
         ui.add_space(2.0);
         let tab = self.tab;
         ScrollArea::vertical()

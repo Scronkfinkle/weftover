@@ -53,6 +53,7 @@ pub enum Cmd {
     Theme,
     Cloth3d,
     Huck,
+    Tour,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,6 +106,8 @@ pub struct App {
     /// How many copies the "Add" buttons insert.
     pub copies: usize,
     pub blocks: crate::blocks::Blocks,
+    /// The guided tour, while it is being taken.
+    pub tour: Option<crate::tour::Tour>,
     /// The 3D view, when it is showing.
     pub cloth: Option<crate::cloth3d::Cloth3d>,
     pub cloth_version: u64,
@@ -161,6 +164,7 @@ impl App {
             copies: 1,
             sequence: "3x(1-4, 3, 2)".into(),
             blocks: crate::blocks::Blocks::load(data.as_deref()),
+            tour: None,
             cloth: None,
             cloth_version: 0,
             scene: Default::default(),
@@ -475,16 +479,8 @@ impl App {
             Cmd::Save => drop(self.save(false)),
             Cmd::SaveAs => drop(self.save(true)),
             Cmd::ExportPng => self.export_png(),
-            Cmd::Home => {
-                self.home = true;
-                self.places.clear();
-                let own = self.recovery.as_ref();
-                let found = self.data.as_deref().map(Recovery::find).unwrap_or_default();
-                self.found = found
-                    .into_iter()
-                    .filter(|f| !own.is_some_and(|r| r.owns(f)))
-                    .collect();
-            }
+            Cmd::Home => self.go_home(),
+            Cmd::Tour => self.start_tour(),
             Cmd::Quit => self.leave(ctx, Leave::Quit),
             Cmd::Undo => self.doc.undo(),
             Cmd::Redo => self.doc.redo(),
@@ -506,6 +502,17 @@ impl App {
             }
         }
         self.clamp();
+    }
+
+    pub fn go_home(&mut self) {
+        self.home = true;
+        self.places.clear();
+        let own = self.recovery.as_ref();
+        let found = self.data.as_deref().map(Recovery::find).unwrap_or_default();
+        self.found = found
+            .into_iter()
+            .filter(|f| !own.is_some_and(|r| r.owns(f)))
+            .collect();
     }
 
     /// Opens a screen, remembering the way back.
@@ -551,7 +558,9 @@ impl App {
         egui::Panel::top("place").frame(frame).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let text = format!("Back to {}", self.back_to());
-                if crate::theme::back_button(ui, &text).clicked() {
+                let r = crate::theme::back_button(ui, &text);
+                crate::tour::spot(ui.ctx(), "back", r.rect);
+                if r.clicked() {
                     self.back();
                 }
                 ui.add_space(6.0);
@@ -853,6 +862,7 @@ impl App {
             crate::web::DIRTY.store(dirty, std::sync::atomic::Ordering::Relaxed);
         }
         self.shortcuts(&ctx);
+        self.tour_frame_start(&ctx);
         match self.places.last() {
             Some(Place::Library) => self.show_gallery(ui),
             Some(Place::Huck) => self.show_huck(ui),
@@ -861,6 +871,7 @@ impl App {
             None => self.show_editor(ui),
         }
         self.show_dialog(&ctx);
+        self.show_tour(&ctx);
         self.show_toast(&ctx);
 
         if !ctx.input(|i| i.pointer.any_down()) {

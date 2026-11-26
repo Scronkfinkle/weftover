@@ -420,13 +420,6 @@ impl Canvas {
         self.visible.clone().expect("shown")
     }
 
-    /// Ends and picks on screen when last drawn.
-    pub fn in_view(&self, d: &Draft) -> (Range<usize>, Range<usize>) {
-        self.visible
-            .clone()
-            .unwrap_or((0..d.warp.len(), 0..d.weft.len()))
-    }
-
     /// Fills the view with part of the draft.
     pub fn zoom_to(&mut self, ed: &mut Editor, ends: Range<usize>, picks: Range<usize>) {
         ed.cell = (self.space.x / ends.len().max(1) as f32)
@@ -519,6 +512,7 @@ impl Canvas {
     pub fn show(&mut self, ui: &mut egui::Ui, doc: &mut Document, ed: &mut Editor) {
         let (area, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.status.clear();
+        crate::tour::spot(ui.ctx(), "draft", area);
         if area.width() < 120.0 || area.height() < 120.0 {
             return;
         }

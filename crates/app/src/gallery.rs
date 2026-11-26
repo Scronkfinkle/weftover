@@ -99,19 +99,21 @@ impl App {
             ui.spacing_mut().item_spacing.x = 14.0;
             let height = ui.available_height();
             ui.horizontal_top(|ui| {
-                ui.allocate_ui(Vec2::new(SIDE, height), |ui| {
+                let r = ui.allocate_ui(Vec2::new(SIDE, height), |ui| {
                     ui.set_min_size(Vec2::new(SIDE, height));
                     ui.vertical(|ui| self.gallery_families(ui));
                 });
+                crate::tour::spot(ui.ctx(), "library-families", r.response.rect);
                 let width = ui.available_width() - DETAIL - 14.0;
                 ui.allocate_ui(Vec2::new(width, height), |ui| {
                     ui.set_min_size(Vec2::new(width, height));
                     ui.vertical(|ui| self.gallery_cards(ui));
                 });
-                ui.allocate_ui(Vec2::new(DETAIL, height), |ui| {
+                let r = ui.allocate_ui(Vec2::new(DETAIL, height), |ui| {
                     ui.set_min_size(Vec2::new(DETAIL, height));
                     ui.vertical(|ui| self.gallery_detail(ui));
                 });
+                crate::tour::spot(ui.ctx(), "library-detail", r.response.rect);
             });
         });
     }

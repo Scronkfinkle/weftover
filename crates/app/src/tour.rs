@@ -274,31 +274,6 @@ pub const STEPS: &[Step] = &[
     .setup(Setup::Tab(Tab::Cloth)),
     step(
         Screen::Draft,
-        Some("weaves"),
-        "The weave library",
-        "This opens a library of weave structures: twills, huck and other lace, overshot, double weave and many more.\n\nPress Next to look inside, or press the button yourself.",
-    )
-    .setup(Setup::Tab(Tab::Threads)),
-    step(
-        Screen::Weaves,
-        Some("library-families"),
-        "Families of weaves",
-        "Choose a family on the left, or type in the search box at the top. Click any weave to see it larger.",
-    ),
-    step(
-        Screen::Weaves,
-        Some("library-detail"),
-        "Using a weave",
-        "The weave you clicked is shown here, with what it needs. Use it in your draft (or just in the threads you selected), start a new draft from it, or see it in 3D.",
-    ),
-    step(
-        Screen::Weaves,
-        Some("back"),
-        "Going back",
-        "Every screen has this button at the top left. It always takes you back to where you were, and it says where that is.",
-    ),
-    step(
-        Screen::Draft,
         Some("see-3d"),
         "See it in 3D",
         "This shows your draft as yarn, and how the cloth might look after washing.",
@@ -340,6 +315,32 @@ pub const STEPS: &[Step] = &[
     )
     .tags(&[("3d-turn", "Shows the back", BELOW)])
     .try_it("Drag the cloth to turn it, then press Turn over.", Check::Nothing),
+    step(
+        Screen::Cloth,
+        Some("back"),
+        "Going back",
+        "Every screen has this button at the top left. It always takes you back to where you were, and it says where that is.",
+    )
+    .try_it("Press it to go back to your draft.", Check::Nothing),
+    step(
+        Screen::Draft,
+        Some("weaves"),
+        "The weave library",
+        "This opens a library of weave structures: twills, huck and other lace, overshot, double weave and many more.\n\nPress Next to look inside, or press the button yourself.",
+    )
+    .setup(Setup::Tab(Tab::Threads)),
+    step(
+        Screen::Weaves,
+        Some("library-families"),
+        "Families of weaves",
+        "Choose a family on the left, or type in the search box at the top. Click any weave to see it larger.",
+    ),
+    step(
+        Screen::Weaves,
+        Some("library-detail"),
+        "Using a weave",
+        "The weave you clicked is shown here, with what it needs. Use it in your draft (or just in the threads you selected), start a new draft from it, or see it in 3D.\n\nPress Next to go back to your draft.",
+    ),
     step(
         Screen::Draft,
         Some("menus"),

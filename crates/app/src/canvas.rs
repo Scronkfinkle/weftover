@@ -568,7 +568,17 @@ impl Canvas {
             ("weft-ruler", Region::WeftRuler),
             ("weft-colors", Region::WeftColors),
         ] {
-            crate::tour::spot(ui.ctx(), name, layout.rect(region));
+            // Only as far as there are threads, not the empty space beside
+            // a draft smaller than the window.
+            let cloth = layout.cloth();
+            let r = layout.rect(region);
+            let r = match region.axis() {
+                Some(Axis::Warp) => Rect::from_x_y_ranges(cloth.x_range(), r.y_range()),
+                Some(Axis::Weft) => Rect::from_x_y_ranges(r.x_range(), cloth.y_range()),
+                None if region == Region::Drawdown => cloth,
+                None => r,
+            };
+            crate::tour::spot(ui.ctx(), name, r);
         }
         self.pointer(ui, &response, &layout, doc, ed);
         let hover = response

@@ -9,7 +9,11 @@ use weftover_core::analysis;
 use weftover_core::warp::{self, Plan, Totals};
 
 const CM_PER_INCH: f32 = 2.54;
-const SHEET: f32 = 560.0;
+/// Widths of the worksheet, its two number columns, and the gap beside the drawings.
+const SHEET: f32 = 660.0;
+const INPUT: f32 = 128.0;
+const AMOUNT: f32 = 132.0;
+const GAP: f32 = 36.0;
 const LOOM_SIZE: Vec2 = Vec2::new(470.0, 250.0);
 
 /// The part of the warp a line of the worksheet is about.
@@ -102,6 +106,7 @@ impl Units {
                 .range(0.0..=max_cm / scale)
                 .speed(0.5)
                 .max_decimals(1)
+                .custom_formatter(|n, _| tenth(n))
                 .suffix(if self.inches { " in" } else { " cm" }),
         );
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, label));
@@ -144,40 +149,64 @@ impl App {
         let w = &mut self.warp_plan;
         let before = w.focus;
         let t = w.plan.totals();
-        // The drawings stay put while the worksheet scrolls.
         let mut pointed = None;
-        egui::Panel::right("warp-drawings")
-            .frame(Frame::new().fill(p.background).inner_margin(18))
-            .exact_size(LOOM_SIZE.x + 36.0)
-            .resizable(false)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("drawings")
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        heading(ui, "At the end of weaving");
-                        ui.weak("The warp that is left when the last piece is woven. It is tied to the apron rod and has to pass the shafts, so it cannot be woven.");
-                        ui.add_space(6.0);
-                        loom(ui, before);
-                        ui.add_space(18.0);
-                        heading(ui, "Your warp, end to end");
-                        ui.weak("Each part to scale. Take-up and shrinkage are really spread along the whole warp.");
-                        ui.add_space(6.0);
-                        pointed = strip(ui, &w.plan, &t, units, before);
-                    });
-            });
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.background).inner_margin(18))
             .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        w.focus = None;
-                        ui.vertical(|ui| {
-                            ui.set_max_width(SHEET);
-                            sheet(ui, w, &t, units, draft_ends, &colors);
-                        });
+                w.focus = None;
+                let area = ui.available_rect_before_wrap();
+                let both = SHEET + GAP + LOOM_SIZE.x;
+                if area.width() >= both {
+                    // Side by side and centred; the drawings stay put while
+                    // the worksheet scrolls.
+                    let left = (area.center().x - both / 2.0).round();
+                    let sheet_rect = Rect::from_x_y_ranges(left..=left + SHEET, area.y_range());
+                    let draw_left = left + SHEET + GAP;
+                    let draw_rect =
+                        Rect::from_x_y_ranges(draw_left..=draw_left + LOOM_SIZE.x, area.y_range());
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(sheet_rect), |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("sheet")
+                            .auto_shrink(false)
+                            .show(ui, |ui| {
+                                // Clear of the scroll bar.
+                                Frame::new()
+                                    .inner_margin(egui::Margin {
+                                        right: 16,
+                                        ..Default::default()
+                                    })
+                                    .show(ui, |ui| sheet(ui, w, &t, units, draft_ends, &colors));
+                            });
                     });
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(draw_rect), |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("drawings")
+                            .auto_shrink(false)
+                            .show(ui, |ui| pointed = drawings(ui, &w.plan, &t, units, before));
+                    });
+                } else {
+                    // One column: the drawings under the worksheet.
+                    let width = SHEET.min(area.width());
+                    let left = (area.center().x - width / 2.0).round();
+                    let column = Rect::from_x_y_ranges(left..=left + width, area.y_range());
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("sheet")
+                            .auto_shrink(false)
+                            .show(ui, |ui| {
+                                Frame::new()
+                                    .inner_margin(egui::Margin {
+                                        right: 16,
+                                        ..Default::default()
+                                    })
+                                    .show(ui, |ui| {
+                                        sheet(ui, w, &t, units, draft_ends, &colors);
+                                        ui.add_space(18.0);
+                                        pointed = drawings(ui, &w.plan, &t, units, before);
+                                    });
+                            });
+                    });
+                }
             });
         w.focus = w.focus.or(pointed);
         if w.focus != before {
@@ -186,7 +215,49 @@ impl App {
     }
 }
 
-/// One line of the worksheet: what it is, why, and the weaver's number.
+fn drawings(
+    ui: &mut egui::Ui,
+    plan: &Plan,
+    t: &Totals,
+    units: Units,
+    focus: Option<Part>,
+) -> Option<Part> {
+    heading(ui, "At the end of weaving");
+    ui.weak("The warp left when the last piece is woven. It is tied to the apron rod and has to pass the shafts, so it cannot be woven.");
+    ui.add_space(6.0);
+    loom(ui, focus);
+    ui.add_space(20.0);
+    heading(ui, "Your warp, end to end");
+    ui.weak("Each part to scale. Take-up and shrinkage are really spread along the whole warp.");
+    ui.add_space(6.0);
+    strip(ui, plan, t, units, focus)
+}
+
+/// A number to a tenth, without ".0" when it is whole.
+fn tenth(n: f64) -> String {
+    if (n - n.round()).abs() < 0.05 {
+        format!("{n:.0}")
+    } else {
+        format!("{n:.1}")
+    }
+}
+
+/// A length as it goes in the right-hand column: plain, to a tenth.
+fn amount(units: Units, cm: f32) -> String {
+    let (v, unit) = if units.inches {
+        (cm / CM_PER_INCH, "in")
+    } else {
+        (cm, "cm")
+    };
+    if (v - v.round()).abs() < 0.05 {
+        format!("{v:.0} {unit}")
+    } else {
+        format!("{v:.1} {unit}")
+    }
+}
+
+/// One line of the worksheet: what it is and why, the weaver's number,
+/// and what the line adds. Shaded while the pointer is on it.
 fn line(
     ui: &mut egui::Ui,
     focus: &mut Option<Part>,
@@ -194,48 +265,138 @@ fn line(
     name: &str,
     why: &str,
     input: impl FnOnce(&mut egui::Ui),
+    adds: Option<String>,
 ) {
+    let p = palette(ui);
+    let shade = ui.painter().add(egui::Shape::Noop);
     let top = ui.cursor().top();
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(SHEET - 190.0);
-            ui.label(strong(name));
-            if !why.is_empty() {
-                ui.weak(why);
-            }
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), input);
+    ui.horizontal_top(|ui| {
+        let words = ui.available_width() - INPUT - AMOUNT - 2.0 * ui.spacing().item_spacing.x;
+        ui.allocate_ui_with_layout(
+            Vec2::new(words, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(words);
+                if !name.is_empty() {
+                    ui.label(strong(name));
+                }
+                if !why.is_empty() {
+                    ui.weak(why);
+                }
+            },
+        );
+        ui.allocate_ui_with_layout(
+            Vec2::new(INPUT, 30.0),
+            egui::Layout::right_to_left(egui::Align::Min),
+            input,
+        );
+        ui.allocate_ui_with_layout(
+            Vec2::new(AMOUNT, 30.0),
+            egui::Layout::right_to_left(egui::Align::Min),
+            |ui| {
+                ui.add_space(8.0);
+                if let Some(text) = adds {
+                    ui.label(egui::RichText::new(text).size(16.0));
+                }
+            },
+        );
     });
-    let row = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
+    let row = Rect::from_x_y_ranges(ui.max_rect().x_range(), top - 4.0..=ui.cursor().top());
     if part.is_some() && ui.rect_contains_pointer(row) {
         *focus = part;
     }
-    ui.add_space(6.0);
+    if part.is_some() && *focus == part {
+        ui.painter().set(
+            shade,
+            egui::Shape::rect_filled(row.expand2(Vec2::new(6.0, 0.0)), 6.0, p.hover),
+        );
+    }
+    ui.add_space(8.0);
 }
 
-/// A lettered total at the foot of a section.
+/// The running total from the section before, at the head of a section.
+fn carried(ui: &mut egui::Ui, letter: &str, name: &str, cm: f32, units: Units) {
+    line(
+        ui,
+        &mut None,
+        None,
+        "",
+        &format!("{name} ({letter})"),
+        |_| {},
+        Some(amount(units, cm)),
+    );
+}
+
+/// A ruled, lettered total at the foot of a section.
 fn total(ui: &mut egui::Ui, letter: &str, text: &str, cm: f32, units: Units) {
-    ui.separator();
+    let p = palette(ui);
+    let rule = ui.cursor().top();
+    let right = ui.max_rect().right();
+    ui.painter().hline(
+        right - AMOUNT - INPUT * 0.4..=right,
+        rule,
+        Stroke::new(1.5, p.ink),
+    );
+    ui.add_space(8.0);
     ui.horizontal(|ui| {
-        ui.label(strong(format!("{letter}  {text}")));
+        badge(ui, letter);
+        ui.label(strong(text).size(17.0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(strong(units.show(cm)).size(17.0));
+            ui.add_space(8.0);
+            ui.label(strong(amount(units, cm)).size(18.0));
         });
     });
 }
 
-fn section(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+/// A worksheet letter in a circle.
+fn badge(ui: &mut egui::Ui, letter: &str) {
+    let p = palette(ui);
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+    ui.painter().circle_filled(rect.center(), 14.0, p.accent);
+    let ink = if ui.visuals().dark_mode {
+        p.background
+    } else {
+        Color32::WHITE
+    };
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        letter,
+        egui::FontId::new(16.0, crate::theme::semibold()),
+        ink,
+    );
+}
+
+/// A lettered part of the worksheet.
+fn section(ui: &mut egui::Ui, letter: &str, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     let p = palette(ui);
     Frame::new()
         .fill(p.panel)
         .stroke(Stroke::new(1.0, p.line))
         .corner_radius(10)
-        .inner_margin(14)
+        .inner_margin(egui::Margin::symmetric(16, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(strong(format!("Step {letter}")).color(p.accent).size(14.0));
+                ui.label(strong(title).size(19.0));
+            });
+            ui.add_space(8.0);
             add(ui);
         });
-    ui.add_space(10.0);
+    ui.add_space(12.0);
+}
+
+fn percent(ui: &mut egui::Ui, value: &mut f32, max: f32, label: &str) {
+    let r = ui.add(
+        DragValue::new(value)
+            .range(0.0..=max)
+            .speed(0.2)
+            .max_decimals(1)
+            .custom_formatter(|n, _| tenth(n))
+            .suffix(" %"),
+    );
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, label));
 }
 
 fn sheet(
@@ -246,11 +407,30 @@ fn sheet(
     draft_ends: usize,
     colors: &[(Color32, usize)],
 ) {
+    let p = palette(ui);
     let focus = &mut w.focus;
     let plan = &mut w.plan;
-    ui.label("Start from the length of cloth you want, and add what weaving, fringes, washing and the loom will take. Change any number; the totals follow.");
+    // What the lines add, as the numbers stand at the start of this frame.
+    let was = *plan;
+    ui.label("Start from the cloth you want and add what weaving, fringes, washing and the loom take. Type or drag any number; the totals follow.");
     ui.add_space(10.0);
-    section(ui, |ui| {
+    // Column heads, as on a paper worksheet.
+    ui.horizontal(|ui| {
+        let words = ui.available_width() - INPUT - AMOUNT - 2.0 * ui.spacing().item_spacing.x;
+        ui.add_space(words + 18.0);
+        for (text, width) in [("Your numbers", INPUT), ("Adds", AMOUNT)] {
+            ui.allocate_ui_with_layout(
+                Vec2::new(width, 20.0),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.add_space(if text == "Adds" { 24.0 } else { 0.0 });
+                    ui.label(egui::RichText::new(text).small().color(p.weak));
+                },
+            );
+        }
+    });
+    let pieces = plan.pieces as f32;
+    section(ui, "A", "The cloth", |ui| {
         line(
             ui,
             focus,
@@ -260,16 +440,25 @@ fn sheet(
             |ui| {
                 units.field(ui, &mut plan.finished, 5000.0, "Finished length");
             },
+            Some(amount(units, was.finished * pieces)),
         );
-        line(ui, focus, Some(Part::Cloth), "How many pieces", "", |ui| {
-            let word = if plan.pieces == 1 {
-                " piece"
-            } else {
-                " pieces"
-            };
-            let r = ui.add(DragValue::new(&mut plan.pieces).range(1..=50).suffix(word));
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "Pieces"));
-        });
+        line(
+            ui,
+            focus,
+            Some(Part::Cloth),
+            "Number of pieces",
+            "",
+            |ui| {
+                let word = if plan.pieces == 1 {
+                    " piece"
+                } else {
+                    " pieces"
+                };
+                let r = ui.add(DragValue::new(&mut plan.pieces).range(1..=50).suffix(word));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "Pieces"));
+            },
+            None,
+        );
         line(
             ui,
             focus,
@@ -279,108 +468,103 @@ fn sheet(
             |ui| {
                 units.field(ui, &mut plan.hems, 200.0, "Headings and hems");
             },
+            Some(format!("+ {}", amount(units, was.hems * pieces))),
         );
         line(
             ui,
             focus,
             Some(Part::Test),
             "Test piece",
-            "Woven first, to check the threading and get the beat right.",
+            "Woven first, to check the threading and the beat.",
             |ui| {
                 units.field(ui, &mut plan.test_piece, 200.0, "Test piece");
             },
+            Some(format!("+ {}", amount(units, was.test_piece))),
         );
         total(ui, "A", "Cloth to weave", t.a, units);
     });
-    section(ui, |ui| {
+    section(ui, "B", "Take-up while weaving", |ui| {
+        carried(ui, "A", "Cloth to weave", t.a, units);
         line(
             ui,
             focus,
             Some(Part::TakeUp),
-            "Take-up while weaving",
+            "Take-up",
             "The warp bends over and under the weft. Usually 10 to 12 percent; almost none for weft-faced weaves.",
-            |ui| {
-                let r = ui.add(
-                    DragValue::new(&mut plan.take_up)
-                        .range(0.0..=30.0)
-                        .speed(0.2)
-                        .max_decimals(1)
-                        .suffix(" %"),
-                );
-                r.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "Take-up")
-                });
-            },
+            |ui| percent(ui, &mut plan.take_up, 30.0, "Take-up"),
+            Some(format!("+ {}", amount(units, t.take_up))),
         );
-        total(ui, "B", "A with take-up", t.b, units);
+        total(ui, "B", "With take-up", t.b, units);
     });
-    section(ui, |ui| {
+    section(ui, "C", "Fringes", |ui| {
+        carried(ui, "B", "With take-up", t.b, units);
+        let why = match t.fringes {
+            0 => "Leave at 0 for hemmed ends.".to_owned(),
+            1 => "1 fringe needs warp of its own.".to_owned(),
+            n => format!("{n} fringes need warp of their own."),
+        };
         line(
             ui,
             focus,
             Some(Part::Fringe),
             "Length of each fringe",
-            "Leave at 0 for hemmed ends.",
+            &why,
             |ui| {
                 units.field(ui, &mut plan.fringe, 200.0, "Fringe length");
             },
+            Some(format!("+ {}", amount(units, t.fringe_total))),
         );
         if plan.fringe > 0.0 {
-            line(ui, focus, Some(Part::Fringe), "", "", |ui| {
-                ui.vertical(|ui| {
-                    ui.checkbox(&mut plan.twisted, "Twisted or braided (half again)");
-                    ui.checkbox(
-                        &mut plan.waste_fringes,
-                        "Loom waste makes the first and last fringe",
-                    );
-                });
-            });
-            ui.weak(format!(
-                "{} fringes need warp of their own: {}.",
-                t.fringes,
-                units.show(t.fringe_total)
-            ));
+            line(
+                ui,
+                focus,
+                Some(Part::Fringe),
+                "",
+                "",
+                |ui| {
+                    ui.vertical(|ui| {
+                        ui.checkbox(&mut plan.twisted, "Twisted or braided");
+                        ui.checkbox(&mut plan.waste_fringes, "Ends from loom waste");
+                    });
+                },
+                None,
+            );
+            ui.weak("Twisted or braided fringes take half again. The fringes at the very start and end can come from the loom waste.");
+            ui.add_space(6.0);
         }
-        total(ui, "C", "B with fringes", t.c, units);
+        total(ui, "C", "With fringes", t.c, units);
     });
-    section(ui, |ui| {
+    section(ui, "D", "Washing", |ui| {
+        carried(ui, "C", "With fringes", t.c, units);
         line(
             ui,
             focus,
             Some(Part::Shrinkage),
-            "Shrinkage in washing",
+            "Shrinkage",
             "Weave and wash a sample to know your yarn.",
-            |ui| {
-                let r = ui.add(
-                    DragValue::new(&mut plan.shrinkage)
-                        .range(0.0..=40.0)
-                        .speed(0.2)
-                        .max_decimals(1)
-                        .suffix(" %"),
-                );
-                r.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "Shrinkage")
-                });
-            },
+            |ui| percent(ui, &mut plan.shrinkage, 40.0, "Shrinkage"),
+            Some(format!("+ {}", amount(units, t.shrinkage))),
         );
-        total(ui, "D", "C with shrinkage", t.d, units);
+        total(ui, "D", "With shrinkage", t.d, units);
     });
-    section(ui, |ui| {
+    section(ui, "E", "On the loom", |ui| {
+        carried(ui, "D", "With shrinkage", t.d, units);
         line(
             ui,
             focus,
             Some(Part::Experiments),
             "Experiments",
-            "Extra for trying other weft colors and patterns afterwards. Optional.",
+            "Optional: extra for trying other weft colors and patterns afterwards.",
             |ui| {
                 let mut on = plan.experiments > 0.0;
-                if ui.checkbox(&mut on, "Leave extra").changed() {
-                    plan.experiments = if on { warp::EXPERIMENTS } else { 0.0 };
-                }
                 if on {
                     units.field(ui, &mut plan.experiments, 1000.0, "Experiments");
                 }
+                if ui.checkbox(&mut on, "Leave extra").changed() {
+                    plan.experiments = if on { warp::EXPERIMENTS } else { 0.0 };
+                }
             },
+            Some(format!("+ {}", amount(units, was.experiments))),
         );
         line(
             ui,
@@ -390,18 +574,22 @@ fn sheet(
             "Warp tied on and behind the shafts, which cannot be woven.",
             |ui| {
                 units.field(ui, &mut plan.loom_waste, 300.0, "Loom waste");
-                if ui.small_button("Floor loom").clicked() {
-                    plan.loom_waste = warp::FLOOR_LOOM_WASTE;
-                }
-                if ui.small_button("Table loom").clicked() {
-                    plan.loom_waste = warp::TABLE_LOOM_WASTE;
-                }
             },
+            Some(format!("+ {}", amount(units, was.loom_waste))),
         );
+        ui.horizontal(|ui| {
+            ui.weak("My loom is a");
+            if ui.button("Table loom").clicked() {
+                plan.loom_waste = warp::TABLE_LOOM_WASTE;
+            }
+            if ui.button("Floor loom").clicked() {
+                plan.loom_waste = warp::FLOOR_LOOM_WASTE;
+            }
+        });
+        ui.add_space(8.0);
         total(ui, "E", "Warp length to wind", t.e, units);
     });
 
-    let p = palette(ui);
     Frame::new()
         .fill(p.accent_soft)
         .stroke(Stroke::new(1.5, p.accent))
@@ -409,9 +597,9 @@ fn sheet(
         .inner_margin(16)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(strong(format!("Wind each end {}", units.show(t.e))).size(21.0));
+            ui.label(strong(format!("Wind each end {}", units.show(t.e))).size(22.0));
             ui.weak("Rounded up. Always round up rather than down.");
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.label("Ends in the warp");
                 let mut ends = w.ends.unwrap_or(draft_ends);
@@ -429,11 +617,7 @@ fn sheet(
             let ends = w.ends.unwrap_or(draft_ends);
             let length = warp::round_up(t.e, if units.inches { CM_PER_INCH } else { 1.0 });
             ui.label(
-                strong(format!(
-                    "Warp yarn: about {}",
-                    units.long(length * ends as f32)
-                ))
-                .size(18.0),
+                strong(format!("Warp yarn: about {}", units.long(length * ends as f32))).size(18.0),
             );
             if w.ends.is_none() && colors.len() > 1 {
                 ui.add_space(4.0);
@@ -449,6 +633,7 @@ fn sheet(
                 ui.weak("Counted from the draft. If your warp is wider than the draft, type your own number of ends.");
             }
         });
+    ui.add_space(18.0);
 }
 
 /// The loom from the side at the end of weaving, lighting up `focus`.

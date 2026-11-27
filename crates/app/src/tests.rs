@@ -757,6 +757,7 @@ fn the_warp_worksheet_follows_the_numbers() {
     assert_eq!(h.state().places, [Place::Warp]);
     // 200 + 10 + 15 = 225; +10% = 247.5; +10% = 272.25; +90 = 362.25.
     h.get_by_label("Wind each end 363 cm (3.63 m)");
+    h.get_by_label("362.2 cm");
     h.state_mut().warp_plan.plan.pieces = 2;
     h.run();
     // 435 → 478.5 → 526.35 → 616.35

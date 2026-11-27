@@ -1,6 +1,6 @@
 //! Application state and commands. Drawing lives in the sibling modules.
 
-use crate::canvas::{Canvas, Editor, Selection, Tool};
+use crate::canvas::{Canvas, Editor, Selection};
 use crate::dialogs::{Dialog, Size};
 use crate::gallery::Gallery;
 use crate::store::{Found, Recovery, Settings};
@@ -138,7 +138,6 @@ impl App {
         let mut app = Self {
             doc: Document::new(Draft::sample()),
             ed: Editor {
-                tool: Tool::Draw,
                 color: 0,
                 selection: Selection::default(),
                 repeat_colors: true,
@@ -796,11 +795,6 @@ impl App {
         ] {
             if key(Modifiers::NONE, k) {
                 self.ed.view = view;
-            }
-        }
-        for (k, tool) in [(Key::D, Tool::Draw), (Key::S, Tool::Select)] {
-            if key(Modifiers::NONE, k) {
-                self.ed.tool = tool;
             }
         }
         if key(Modifiers::NONE, Key::Escape) {

@@ -274,7 +274,6 @@ fn shortcuts(ui: &mut egui::Ui) {
                 ("Right-drag".into(), "Select while drawing"),
                 ("Shift-click".into(), "Extend the selection"),
                 (format!("{cmd} + wheel"), "Zoom at the pointer"),
-                ("D, S".into(), "Draw tool, select tool"),
                 ("1, 2, 3".into(), "Color, structure, cloth view"),
                 ("F".into(), "Fit the whole draft"),
                 (format!("{cmd} + L"), "Weave library"),

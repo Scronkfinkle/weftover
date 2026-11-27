@@ -1,7 +1,7 @@
 //! The editor around the canvas: top bar, side panel and bottom bar.
 
 use crate::app::{App, Cmd, Place, Tab};
-use crate::canvas::{Selection, Tool, color32};
+use crate::canvas::{Selection, color32};
 use crate::icons::Icon;
 use crate::theme::{heading, icon_button, palette, primary, segmented, strong, tool_button};
 use eframe::egui::{
@@ -118,27 +118,6 @@ impl App {
         });
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            for (icon, text, hint, tool) in [
-                (
-                    Icon::Pencil,
-                    "Draw",
-                    "Click squares to fill them (D)",
-                    Tool::Draw,
-                ),
-                (
-                    Icon::Select,
-                    "Select",
-                    "Choose threads or a block (S)",
-                    Tool::Select,
-                ),
-            ] {
-                let r = tool_button(ui, icon, text, hint, self.ed.tool == tool, true);
-                crate::tour::spot(ui.ctx(), text, r.rect);
-                if r.clicked() {
-                    self.ed.tool = tool;
-                }
-            }
-            ui.separator();
             let save = tool_button(ui, Icon::Save, "Save", "Ctrl+S", false, true);
             crate::tour::spot(ui.ctx(), "save", save.rect);
             if save.clicked() {

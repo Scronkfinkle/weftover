@@ -28,12 +28,6 @@ pub fn color32(c: Rgb) -> Color32 {
     Color32::from_rgb(c.0, c.1, c.2)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tool {
-    Draw,
-    Select,
-}
-
 /// Selected ends, picks, or both, which makes a block of cloth.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Selection {
@@ -74,7 +68,6 @@ impl Selection {
 
 /// What the user is working with, as opposed to the draft itself.
 pub struct Editor {
-    pub tool: Tool,
     pub color: usize,
     pub selection: Selection,
     /// Whether repeating a block carries its colors along.
@@ -571,6 +564,8 @@ impl Canvas {
             ("treadling", Region::Treadling),
             ("drawdown", Region::Drawdown),
             ("warp-colors", Region::WarpColors),
+            ("warp-ruler", Region::WarpRuler),
+            ("weft-ruler", Region::WeftRuler),
             ("weft-colors", Region::WeftColors),
         ] {
             crate::tour::spot(ui.ctx(), name, layout.rect(region));
@@ -746,8 +741,7 @@ impl Canvas {
         let ruler = matches!(region, Region::WarpRuler | Region::WeftRuler);
         let selecting = ruler
             || region == Region::Drawdown
-            || region.axis().is_some()
-                && (ed.tool == Tool::Select || button == PointerButton::Secondary);
+            || region.axis().is_some() && button == PointerButton::Secondary;
         let shift = ui.input(|i| i.modifiers.shift);
         let mut start = cell;
         if selecting && shift {

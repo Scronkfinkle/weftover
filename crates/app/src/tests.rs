@@ -87,11 +87,10 @@ fn dragging_the_threading_is_one_undo_step() {
 }
 
 #[test]
-fn select_tool_selects_then_delete_removes() {
+fn dragging_the_numbers_selects_then_delete_removes() {
     let mut h = harness();
-    h.state_mut().ed.tool = Tool::Select;
-    let a = find(&mut h, "End 2, shaft 8");
-    let b = find(&mut h, "End 5, shaft 8");
+    let a = find(&mut h, "End 2: drag to select ends");
+    let b = find(&mut h, "End 5: drag to select ends");
     h.drag_at(a);
     h.step();
     h.hover_at(b);
@@ -674,14 +673,13 @@ fn tour_steps_set_up_what_they_show_and_notice_tries() {
     h.state_mut().start_tour();
     h.state_mut().enter_step(at("Drawing"));
     h.run();
-    assert_eq!(h.state().ed.tool, Tool::Draw);
     assert!(h.query_by_label_contains("Well done").is_none());
     let p = find(&mut h, "Treadle 3, shaft 8");
     click(&mut h, p);
     h.get_by_label_contains("Well done");
     h.get_by_label("Next").click();
     h.run();
-    assert_eq!(h.state().ed.tool, Tool::Select);
+    h.get_by_label("Choosing threads");
     for (title, tab) in [
         ("The Threads tab", Tab::Threads),
         ("The Color tab", Tab::Color),
@@ -691,6 +689,15 @@ fn tour_steps_set_up_what_they_show_and_notice_tries() {
         h.state_mut().enter_step(at(title));
         h.run();
         assert!(h.state().tab == tab, "{title}");
+        if tab == Tab::Color {
+            // Painting the warp colors bar is what this step asks for.
+            let before = h.state().doc.draft().warp[2].color;
+            h.state_mut().ed.color = (before + 1) % 2;
+            let p = find(&mut h, &format!("End 3, color {}", before + 1));
+            click(&mut h, p);
+            assert_ne!(h.state().doc.draft().warp[2].color, before);
+            h.get_by_label_contains("Well done");
+        }
     }
     // The map step zooms in until the draft is larger than the screen.
     h.get_by_label("Show all").click();

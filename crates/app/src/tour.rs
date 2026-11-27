@@ -2,12 +2,14 @@
 //! the screen, with the way on and the way out always in the same places.
 
 use crate::app::{App, Place, Tab};
-use crate::canvas::{MAX_CELL, Selection, Tool};
+use crate::canvas::{MAX_CELL, Selection};
 use crate::theme::{palette, primary, strong};
 use eframe::egui::{self, Color32, Id, Pos2, Rect, Stroke, Vec2};
 
 const CARD_WIDTH: f32 = 400.0;
 const GAP: f32 = 14.0;
+/// Space left between the card and what it points at, for the arrow.
+const ARROW_ROOM: f32 = 70.0;
 
 /// Which screen a step is about.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -54,7 +56,6 @@ pub enum Check {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Setup {
     Nothing,
-    Tool(Tool),
     Tab(Tab),
     Deselect,
     /// Makes the draft larger than the screen, so the map has a part to show.
@@ -118,6 +119,8 @@ impl Step {
 const KEEP: [f32; 2] = [0.5, 0.5];
 /// Under a button, so the label does not hide its name.
 const BELOW: [f32; 2] = [0.5, 1.9];
+/// What the tour points with: red, so it stands out from the program's blue.
+const POINT: Color32 = Color32::from_rgb(214, 36, 36);
 
 pub const STEPS: &[Step] = &[
     step(
@@ -155,26 +158,28 @@ pub const STEPS: &[Step] = &[
         Screen::Draft,
         Some("threading"),
         "Drawing",
-        "Draw is chosen, at the top left. Click a square in the threading, tie-up or treadling to fill it, and click it again to empty it. Drag to do several at once.",
+        "Click a square in the threading, tie-up or treadling to fill it, and click it again to empty it. Drag to do several at once.",
     )
-    .tags(&[("Draw", "Draw is chosen", BELOW), ("drawdown", "", KEEP)])
+    .tags(&[("drawdown", "", KEEP)])
     .try_it(
         "Click a few squares in the threading and watch the drawdown change.",
         Check::Drew,
-    )
-    .setup(Setup::Tool(Tool::Draw)),
+    ),
     step(
         Screen::Draft,
         Some("drawdown"),
         "Choosing threads",
-        "Select is chosen now. Drag across the draft to choose some threads. Buttons then appear at the bottom to repeat them, save them as a block, or put a different weave on just that part. The 3D view shows just your selection.",
+        "Drag across the drawdown to choose a block of cloth, or drag along the numbers at the top or the side to choose ends or picks. Buttons then appear at the bottom to repeat them, save them as a block, or put a different weave on just that part. The 3D view shows just your selection.",
     )
-    .tags(&[("Select", "Select is chosen", BELOW), ("bottom-bar", "", KEEP)])
+    .tags(&[
+        ("warp-ruler", "Drag here for ends", KEEP),
+        ("weft-ruler", "Drag here for picks", [0.5, 0.15]),
+        ("bottom-bar", "", KEEP),
+    ])
     .try_it(
         "Drag across part of the drawdown, then look at the bottom of the window.",
         Check::Selected,
-    )
-    .setup(Setup::Tool(Tool::Select)),
+    ),
     step(
         Screen::Draft,
         Some("undo"),
@@ -435,7 +440,6 @@ impl App {
         self.show_screen(step.screen);
         match step.setup {
             Setup::Nothing => {}
-            Setup::Tool(t) => self.ed.tool = t,
             Setup::Tab(t) => self.tab = t,
             Setup::Deselect => self.ed.selection = Selection::default(),
             Setup::Overflow => {
@@ -556,7 +560,9 @@ impl App {
                 // The rest of the screen is dimmed, but still works.
                 let dim = ui.painter().with_clip_rect(screen);
                 let shade =
-                    Color32::from_black_alpha(if ui.visuals().dark_mode { 120 } else { 80 });
+                    Color32::from_black_alpha(if ui.visuals().dark_mode { 140 } else { 110 });
+                // Slow pulse, from 0 to 1 and back about once a second.
+                let pulse = (ui.input(|i| i.time) as f32 * 5.0).sin() * 0.5 + 0.5;
                 match target {
                     Some(r) => {
                         let lit: Vec<Rect> = std::iter::once(r)
@@ -566,12 +572,9 @@ impl App {
                         for part in outside(screen, &lit) {
                             dim.rect_filled(part, 0.0, shade);
                         }
-                        dim.rect_stroke(
-                            r.expand(6.0),
-                            8.0,
-                            Stroke::new(3.0, p.accent),
-                            egui::StrokeKind::Outside,
-                        );
+                        ring(&dim, r.expand(6.0 + 6.0 * pulse), 5.0);
+                        let card = Rect::from_min_size(at, size);
+                        arrow(&dim, screen, card, r.expand(8.0), pulse);
                     }
                     None => {
                         dim.rect_filled(screen, 0.0, shade);
@@ -581,13 +584,8 @@ impl App {
                     if text.is_empty() {
                         continue;
                     }
-                    dim.rect_stroke(
-                        r.expand(2.0),
-                        4.0,
-                        Stroke::new(2.0, p.accent),
-                        egui::StrokeKind::Outside,
-                    );
-                    label(&dim, screen, *r, text, *at, p.accent);
+                    ring(&dim, r.expand(2.0 + 3.0 * pulse), 3.0);
+                    label(&dim, screen, *r, text, *at, POINT);
                 }
                 egui::Frame::new()
                     .fill(p.panel)
@@ -627,6 +625,10 @@ impl App {
                         ui.push_id("tour-buttons", |ui| buttons(ui, number, away, &mut choice));
                     });
             });
+        // Keeps the pointer moving; tests would never see the screen settle.
+        if target.is_some() && !cfg!(test) {
+            ctx.request_repaint();
+        }
         // Above everything else, and not hidden behind the screen it explains.
         ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, id));
         let Some(c) = choice else {
@@ -701,6 +703,61 @@ fn buttons(ui: &mut egui::Ui, number: usize, away: bool, choice: &mut Option<Cho
     });
 }
 
+/// A red outline, with white either side so it shows on any color.
+fn ring(painter: &egui::Painter, r: Rect, width: f32) {
+    let edge = egui::StrokeKind::Middle;
+    painter.rect_stroke(r, 10.0, Stroke::new(width + 4.0, Color32::WHITE), edge);
+    painter.rect_stroke(r, 10.0, Stroke::new(width, POINT), edge);
+}
+
+/// A big red arrow from the card to what it is about, nudging towards it.
+fn arrow(painter: &egui::Painter, screen: Rect, card: Rect, target: Rect, pulse: f32) {
+    // Where the line between the middles leaves each rectangle.
+    let leave = |r: Rect, from: Pos2, towards: Pos2| {
+        let d = towards - from;
+        let t = [
+            (d.x > 0.0).then(|| (r.right() - from.x) / d.x),
+            (d.x < 0.0).then(|| (r.left() - from.x) / d.x),
+            (d.y > 0.0).then(|| (r.bottom() - from.y) / d.y),
+            (d.y < 0.0).then(|| (r.top() - from.y) / d.y),
+        ]
+        .into_iter()
+        .flatten()
+        .fold(f32::INFINITY, f32::min);
+        from + d * t.min(1.0)
+    };
+    let to = leave(target, target.center(), card.center());
+    let from = leave(card.expand(6.0), card.center(), target.center());
+    let along = to - from;
+    let length = along.length();
+    if card.intersects(target) {
+        return;
+    }
+    // With the card right beside it, come in from the open side instead.
+    let (to, length, dir) = if length < 60.0 {
+        let left = target.center().x > screen.center().x;
+        let dir = if left { Vec2::X } else { -Vec2::X };
+        let x = if left { target.left() } else { target.right() };
+        (Pos2::new(x, target.center().y), 120.0, dir)
+    } else {
+        (to, length, along / length)
+    };
+    let tip = to - dir * (4.0 + 10.0 * pulse);
+    let tail = tip - dir * length.min(170.0);
+    let side = dir.rot90();
+    let head = 30.0;
+    let neck = tip - dir * head;
+    let points = [tip, neck + side * head * 0.6, neck - side * head * 0.6];
+    for (width, color, grow) in [(16.0, Color32::WHITE, 3.0), (10.0, POINT, 0.0)] {
+        painter.line_segment([tail, neck], Stroke::new(width, color));
+        let shape: Vec<Pos2> = points
+            .iter()
+            .map(|p| *p + (*p - neck.lerp(tip, 0.4)).normalized() * grow)
+            .collect();
+        painter.add(egui::Shape::convex_polygon(shape, color, Stroke::NONE));
+    }
+}
+
 /// A name on part of the screen.
 fn label(painter: &egui::Painter, screen: Rect, r: Rect, text: &str, at: [f32; 2], fill: Color32) {
     let galley = painter.layout_no_wrap(
@@ -754,12 +811,14 @@ fn place_card(screen: Rect, target: Option<Rect>, clear: &[Rect], size: Vec2) ->
     let x_at = |x: f32| x.clamp(inner.left(), (inner.right() - size.x).max(inner.left()));
     let y_at = |y: f32| y.clamp(inner.top(), (inner.bottom() - size.y).max(inner.top()));
     let at = |x: f32, y: f32| Pos2::new(x_at(x), y_at(y));
+    // Room for the arrow between the card and what it points at.
+    let room = ARROW_ROOM;
     let options = [
         // Below, above, right, left, then the corners of the screen.
-        at(t.center().x - size.x / 2.0, t.bottom() + GAP),
-        at(t.center().x - size.x / 2.0, t.top() - GAP - size.y),
-        at(t.right() + GAP, t.center().y - size.y / 2.0),
-        at(t.left() - GAP - size.x, t.center().y - size.y / 2.0),
+        at(t.center().x - size.x / 2.0, t.bottom() + room),
+        at(t.center().x - size.x / 2.0, t.top() - room - size.y),
+        at(t.right() + room, t.center().y - size.y / 2.0),
+        at(t.left() - room - size.x, t.center().y - size.y / 2.0),
         at(inner.left(), inner.bottom()),
         at(inner.right(), inner.bottom()),
         at(inner.left(), inner.top()),

@@ -4,8 +4,6 @@ use eframe::egui::{Painter, Pos2, Rect, Shape, Stroke, pos2};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
-    Pencil,
-    Select,
     Undo,
     Redo,
     Minus,
@@ -58,32 +56,6 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, stroke: Stroke) {
         line(&[(0.26, 0.78), (0.5, 1.0), (0.74, 0.78)]);
     };
     match icon {
-        Icon::Pencil => {
-            line(&[
-                (0.05, 0.95),
-                (0.12, 0.65),
-                (0.74, 0.04),
-                (0.96, 0.26),
-                (0.34, 0.88),
-                (0.05, 0.95),
-            ]);
-            line(&[(0.6, 0.18), (0.82, 0.4)]);
-        }
-        Icon::Select => {
-            let square = [
-                at(0.05, 0.05),
-                at(0.95, 0.05),
-                at(0.95, 0.95),
-                at(0.05, 0.95),
-                at(0.05, 0.05),
-            ];
-            painter.extend(Shape::dashed_line(
-                &square,
-                stroke,
-                rect.width() * 0.2,
-                rect.width() * 0.15,
-            ));
-        }
         Icon::Undo => arc(false),
         Icon::Redo => arc(true),
         Icon::Minus => line(&[(0.1, 0.5), (0.9, 0.5)]),

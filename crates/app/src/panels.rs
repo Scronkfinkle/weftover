@@ -246,6 +246,9 @@ impl App {
                 if crate::app::HUCK_DESIGNER && item(ui, true, "Huck lace designer…", "") {
                     self.visit(Place::Huck);
                 }
+                if item(ui, true, "Warp length…", "") {
+                    *chosen = Some(Cmd::WarpPlan);
+                }
                 ui.separator();
                 let mut rising = self.doc.draft().rising_shed;
                 if ui
@@ -695,6 +698,19 @@ impl App {
         ui.label(loom);
         if ui.button("Draft size…").clicked() {
             self.run(&ui.ctx().clone(), Cmd::Resize);
+        }
+        heading(ui, "Warp length");
+        let e = self.warp_plan.plan.totals().e;
+        let shown = if self.settings.inches {
+            format!("{:.0} in", weftover_core::warp::round_up(e / 2.54, 1.0))
+        } else {
+            format!("{:.0} cm", weftover_core::warp::round_up(e, 1.0))
+        };
+        ui.label(format!("Wind each end {shown}"));
+        let r = primary(ui, "Work out the warp length");
+        crate::tour::spot(ui.ctx(), "warp-length", r.rect);
+        if r.clicked() {
+            self.open_warp_plan();
         }
 
         let revision = self.doc.revision();

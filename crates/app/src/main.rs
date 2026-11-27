@@ -19,6 +19,7 @@ mod store;
 mod tests;
 mod theme;
 mod tour;
+mod warp_plan;
 #[cfg(target_arch = "wasm32")]
 mod web;
 

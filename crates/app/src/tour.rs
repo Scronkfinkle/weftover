@@ -20,6 +20,7 @@ pub enum Screen {
     Cloth,
     /// Not part of the tour.
     Huck,
+    Warp,
 }
 
 impl Screen {
@@ -30,6 +31,7 @@ impl Screen {
             Screen::Weaves => "the weave structures",
             Screen::Cloth => "the 3D view",
             Screen::Huck => "the huck lace designer",
+            Screen::Warp => "the warp length",
         }
     }
 }
@@ -270,6 +272,13 @@ pub const STEPS: &[Step] = &[
     .setup(Setup::Tab(Tab::Cloth)),
     step(
         Screen::Draft,
+        Some("warp-length"),
+        "Warp length",
+        "This works out how long to wind the warp, a line at a time: the finished length, hems, take-up, fringes, shrinkage and loom waste, with a drawing of each. It also says how much warp yarn you need.",
+    )
+    .setup(Setup::Tab(Tab::Cloth)),
+    step(
+        Screen::Draft,
         Some("see-3d"),
         "See it in 3D",
         "This shows your draft as yarn, and how the cloth might look after washing.",
@@ -405,6 +414,7 @@ impl App {
             Some(Place::Library) => Screen::Weaves,
             Some(Place::Cloth) => Screen::Cloth,
             Some(Place::Huck) => Screen::Huck,
+            Some(Place::Warp) => Screen::Warp,
             None if self.home => Screen::Start,
             None => Screen::Draft,
         }
@@ -470,6 +480,7 @@ impl App {
         match screen {
             Screen::Start => self.go_home(),
             Screen::Huck => self.visit(Place::Huck),
+            Screen::Warp => self.open_warp_plan(),
             Screen::Draft => {
                 self.places.clear();
                 self.home = false;

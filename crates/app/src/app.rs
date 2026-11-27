@@ -56,6 +56,7 @@ pub enum Cmd {
     Cloth3d,
     Huck,
     Tour,
+    WarpPlan,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -72,6 +73,7 @@ pub enum Place {
     Library,
     Huck,
     Cloth,
+    Warp,
 }
 
 pub struct Toast {
@@ -108,6 +110,7 @@ pub struct App {
     /// How many copies the "Add" buttons insert.
     pub copies: usize,
     pub blocks: crate::blocks::Blocks,
+    pub warp_plan: crate::warp_plan::WarpPlan,
     /// The guided tour, while it is being taken.
     pub tour: Option<crate::tour::Tour>,
     /// The 3D view, when it is showing.
@@ -166,6 +169,7 @@ impl App {
             sequence: "3x(1-4, 3, 2)".into(),
             blocks: crate::blocks::Blocks::load(data.as_deref()),
             tour: None,
+            warp_plan: Default::default(),
             cloth: None,
             cloth_version: 0,
             scene: Default::default(),
@@ -482,6 +486,7 @@ impl App {
             Cmd::ExportPng => self.export_png(),
             Cmd::Home => self.go_home(),
             Cmd::Tour => self.start_tour(),
+            Cmd::WarpPlan => self.open_warp_plan(),
             Cmd::Quit => self.leave(ctx, Leave::Quit),
             Cmd::Undo => self.doc.undo(),
             Cmd::Redo => self.doc.redo(),
@@ -541,6 +546,7 @@ impl App {
             Some(Place::Library) => "weave structures".into(),
             Some(Place::Huck) => "huck lace designer".into(),
             Some(Place::Cloth) => "3D".into(),
+            Some(Place::Warp) => "warp length".into(),
             None if self.home => "start screen".into(),
             None => "my draft".into(),
         }
@@ -864,6 +870,7 @@ impl App {
             Some(Place::Library) => self.show_gallery(ui),
             Some(Place::Huck) => self.show_huck(ui),
             Some(Place::Cloth) => self.show_cloth(ui),
+            Some(Place::Warp) => self.show_warp_plan(ui),
             None if self.home => self.show_home(ui),
             None => self.show_editor(ui),
         }

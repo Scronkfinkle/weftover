@@ -20,6 +20,8 @@ pub struct Settings {
     pub recent: Vec<PathBuf>,
     /// The tour has been offered once already.
     pub toured: bool,
+    /// Lengths in inches rather than centimetres.
+    pub inches: bool,
 }
 
 impl Settings {
@@ -31,6 +33,7 @@ impl Settings {
             match line.split_once('=') {
                 Some(("dark", v)) => s.dark = v == "true",
                 Some(("toured", v)) => s.toured = v == "true",
+                Some(("inches", v)) => s.inches = v == "true",
                 Some(("larger", v)) => s.larger = v.parse().unwrap_or(0).min(MAX_LARGER),
                 Some(("recent", v)) if s.recent.len() < MAX_RECENT => s.recent.push(v.into()),
                 _ => {}
@@ -42,8 +45,8 @@ impl Settings {
     /// Losing settings is not worth interrupting anyone for.
     pub fn save(&self, dir: &Path) {
         let mut text = format!(
-            "dark={}\nlarger={}\ntoured={}\n",
-            self.dark, self.larger, self.toured
+            "dark={}\nlarger={}\ntoured={}\ninches={}\n",
+            self.dark, self.larger, self.toured, self.inches
         );
         for p in self
             .recent

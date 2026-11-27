@@ -10,6 +10,7 @@ pub mod ops;
 pub mod render;
 pub mod sequence;
 pub mod structures;
+pub mod warp;
 pub mod wif;
 #[allow(clippy::needless_range_loop)]
 pub mod yarn;

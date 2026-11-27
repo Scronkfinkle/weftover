@@ -679,7 +679,11 @@ fn tour_steps_set_up_what_they_show_and_notice_tries() {
     h.get_by_label_contains("Well done");
     h.get_by_label("Next").click();
     h.run();
-    h.get_by_label("Choosing threads");
+    h.get_by_label("Drawing the treadling");
+    assert!(h.query_by_label_contains("Well done").is_none());
+    let p = find(&mut h, "Pick 3, treadle 2");
+    click(&mut h, p);
+    h.get_by_label_contains("Well done");
     for (title, tab) in [
         ("The Threads tab", Tab::Threads),
         ("The Color tab", Tab::Color),

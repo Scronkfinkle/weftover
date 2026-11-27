@@ -139,17 +139,8 @@ pub const STEPS: &[Step] = &[
         Screen::Draft,
         Some("draft"),
         "Your draft",
-        "The draft is laid out the usual way, and each part is labelled: threading along the top, tie-up at the top right, treadling down the right, and the drawdown in the middle. End 1 is on the right.",
+        "The draft is laid out the usual way, with end 1 on the right. The bottom of the window says what is under the pointer.",
     )
-    .tags(&[
-        ("threading", "Threading", [0.5, 0.5]),
-        ("tieup", "Tie-up", [0.5, 0.5]),
-        ("treadling", "Treadling", [0.5, 0.3]),
-        ("drawdown", "Drawdown", [0.5, 0.5]),
-        ("warp-colors", "Warp colors", [0.5, 0.5]),
-        ("weft-colors", "Weft colors", [0.5, 0.7]),
-        ("bottom-bar", "Names the square under the pointer", [0.8, 0.5]),
-    ])
     .try_it(
         "Point at a few squares, and read what the bottom of the window says about each.",
         Check::Nothing,
@@ -163,6 +154,17 @@ pub const STEPS: &[Step] = &[
     .tags(&[("drawdown", "", KEEP)])
     .try_it(
         "Click a few squares in the threading and watch the drawdown change.",
+        Check::Drew,
+    ),
+    step(
+        Screen::Draft,
+        Some("treadling"),
+        "Drawing the treadling",
+        "The treadling works the same way, down the side: click a square to fill it, and click it again to empty it.",
+    )
+    .tags(&[("drawdown", "", KEEP)])
+    .try_it(
+        "Click a few squares in the treadling and watch the drawdown change.",
         Check::Drew,
     ),
     step(
@@ -584,7 +586,8 @@ impl App {
                     if text.is_empty() {
                         continue;
                     }
-                    ring(&dim, r.expand(2.0 + 3.0 * pulse), 3.0);
+                    // Only what the step is about moves; names hold still.
+                    ring(&dim, r.expand(3.0), 3.0);
                     label(&dim, screen, *r, text, *at, POINT);
                 }
                 egui::Frame::new()

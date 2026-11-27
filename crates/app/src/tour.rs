@@ -273,7 +273,7 @@ pub const STEPS: &[Step] = &[
     step(
         Screen::Draft,
         Some("warp-length"),
-        "Warp length",
+        "Working out the warp",
         "This works out how long to wind the warp, a line at a time: the finished length, hems, take-up, fringes, shrinkage and loom waste, with a drawing of each. It also says how much warp yarn you need.",
     )
     .setup(Setup::Tab(Tab::Cloth)),

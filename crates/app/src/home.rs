@@ -169,17 +169,21 @@ impl App {
             ui.add_space(12.0);
         }
         let top = ui.cursor().top();
-        ui.columns(4, |c| {
-            for (ui, (title, about, cmd)) in c.iter_mut().zip([
-                (
-                    "Start from a weave",
-                    "Choose a weave structure",
-                    Cmd::Weaves,
-                ),
-                ("Draw huck lace", "Make your own design", Cmd::Huck),
-                ("Blank draft", "Choose your own size", Cmd::New),
-                ("Open a file", "Any WIF draft", Cmd::Open),
-            ]) {
+        let cards: Vec<_> = [
+            (
+                "Start from a weave",
+                "Choose a weave structure",
+                Cmd::Weaves,
+            ),
+            ("Draw huck lace", "Make your own design", Cmd::Huck),
+            ("Blank draft", "Choose your own size", Cmd::New),
+            ("Open a file", "Any WIF draft", Cmd::Open),
+        ]
+        .into_iter()
+        .filter(|c| crate::app::HUCK_DESIGNER || c.2 != Cmd::Huck)
+        .collect();
+        ui.columns(cards.len(), |c| {
+            for (ui, (title, about, cmd)) in c.iter_mut().zip(cards) {
                 if card(ui, title, about).clicked() {
                     *choice = Some(Choice::Run(cmd));
                 }
@@ -187,14 +191,35 @@ impl App {
         });
         let cards = ui.min_rect().with_min_y(top);
         crate::tour::spot(ui.ctx(), "home-cards", cards);
-        ui.add_space(6.0);
-        if self.settings.toured
-            && ui
-                .link("Take the tour of Weftover")
-                .on_hover_text("A walk around the program, one thing at a time")
-                .clicked()
-        {
-            *choice = Some(Choice::Run(Cmd::Tour));
+        if self.settings.toured {
+            ui.add_space(12.0);
+            let p = palette(ui);
+            Frame::new()
+                .fill(p.accent_soft)
+                .stroke(Stroke::new(1.5, p.accent))
+                .corner_radius(10)
+                .inner_margin(16)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let ink = match ui.visuals().dark_mode {
+                            true => p.background,
+                            false => Color32::WHITE,
+                        };
+                        let button =
+                            egui::Button::new(strong("Take the tour").size(19.0).color(ink))
+                                .fill(p.accent)
+                                .min_size(Vec2::new(170.0, 46.0));
+                        if ui.add(button).clicked() {
+                            *choice = Some(Choice::Run(Cmd::Tour));
+                        }
+                        ui.add_space(10.0);
+                        ui.vertical(|ui| {
+                            ui.label(strong("New here, or need a reminder?").size(17.0));
+                            ui.label("A short walk around Weftover, one thing at a time.");
+                        });
+                    });
+                });
         }
         if self.settings.recent.is_empty() {
             return;

@@ -243,7 +243,7 @@ impl App {
                     self.ed.selection = Selection::default();
                 }
                 ui.separator();
-                if item(ui, true, "Huck lace designer…", "") {
+                if crate::app::HUCK_DESIGNER && item(ui, true, "Huck lace designer…", "") {
                     self.visit(Place::Huck);
                 }
                 ui.separator();

@@ -671,7 +671,7 @@ fn tour_steps_set_up_what_they_show_and_notice_tries() {
             .unwrap()
     };
     h.state_mut().start_tour();
-    h.state_mut().enter_step(at("Drawing"));
+    h.state_mut().enter_step(at("Editing the threading"));
     h.run();
     assert!(h.query_by_label_contains("Well done").is_none());
     let p = find(&mut h, "Treadle 3, shaft 8");
@@ -679,7 +679,7 @@ fn tour_steps_set_up_what_they_show_and_notice_tries() {
     h.get_by_label_contains("Well done");
     h.get_by_label("Next").click();
     h.run();
-    h.get_by_label("Drawing the treadling");
+    h.get_by_label("Editing the treadling");
     assert!(h.query_by_label_contains("Well done").is_none());
     let p = find(&mut h, "Pick 3, treadle 2");
     click(&mut h, p);
@@ -710,4 +710,37 @@ fn tour_steps_set_up_what_they_show_and_notice_tries() {
     h.run();
     let (e, _) = h.state().canvas.visible_test();
     assert!(e.len() < h.state().doc.draft().warp.len());
+}
+
+#[test]
+fn the_library_filters_by_what_the_loom_can_do() {
+    use crate::gallery::Limits;
+    use weftover_core::structures::all;
+    let limits = Limits {
+        min_shafts: Some(4),
+        max_shafts: Some(8),
+        max_treadles: Some(10),
+        max_float: Some(3),
+    };
+    let kept: Vec<_> = all().iter().filter(|s| limits.allow(s)).collect();
+    assert!(!kept.is_empty() && kept.len() < all().len());
+    for s in &kept {
+        assert!((4..=8).contains(&s.shafts) && s.treadles() <= 10 && s.max_float <= 3);
+    }
+    let mut h = harness();
+    h.state_mut().visit(Place::Library);
+    h.run();
+    for label in [
+        "Shafts, at least",
+        "Shafts, at most",
+        "Treadles, at most",
+        "Longest float, at most",
+    ] {
+        assert_eq!(
+            h.get_all_by_label(label).count(),
+            2,
+            "{label}: words and choice"
+        );
+    }
+    assert!(h.query_by_label("Draw huck lace").is_none());
 }

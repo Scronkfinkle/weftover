@@ -16,7 +16,8 @@ const SIDE: f32 = 206.0;
 pub struct Gallery {
     query: String,
     family: Option<Family>,
-    shafts: Option<usize>,
+    /// What the weaver's loom can do; `None` is any.
+    pub limits: Limits,
     selected: &'static str,
     colors: bool,
     view: View,
@@ -28,12 +29,29 @@ pub struct Gallery {
 
 type FitKey = (&'static str, u64, crate::canvas::Selection);
 
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Limits {
+    pub min_shafts: Option<usize>,
+    pub max_shafts: Option<usize>,
+    pub max_treadles: Option<usize>,
+    pub max_float: Option<usize>,
+}
+
+impl Limits {
+    pub fn allow(&self, s: &Structure) -> bool {
+        self.min_shafts.is_none_or(|n| s.shafts >= n)
+            && self.max_shafts.is_none_or(|n| s.shafts <= n)
+            && self.max_treadles.is_none_or(|n| s.treadles() <= n)
+            && self.max_float.is_none_or(|n| s.max_float <= n)
+    }
+}
+
 impl Default for Gallery {
     fn default() -> Self {
         Self {
             query: String::new(),
             family: None,
-            shafts: None,
+            limits: Limits::default(),
             selected: structures::all().first().map_or("", |s| s.id),
             colors: true,
             view: View::Cloth,
@@ -85,7 +103,7 @@ impl Gallery {
         structures::search(&self.query)
             .into_iter()
             .filter(|s| self.family.is_none_or(|f| s.family == f))
-            .filter(|s| self.shafts.is_none_or(|n| s.shafts <= n))
+            .filter(|s| self.limits.allow(s))
             .collect()
     }
 }
@@ -127,22 +145,6 @@ impl App {
         r.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::SearchInput, true, "Search weave structures")
         });
-        let shown = self
-            .gallery
-            .shafts
-            .map_or("Any loom".into(), |n| format!("Up to {n} shafts"));
-        let combo = egui::ComboBox::from_id_salt("shafts")
-            .selected_text(shown)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.gallery.shafts, None, "Any loom");
-                for n in [4, 6, 8, 12, 16, 24, 32] {
-                    let text = format!("Up to {n} shafts");
-                    ui.selectable_value(&mut self.gallery.shafts, Some(n), text);
-                }
-            });
-        combo
-            .response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Loom size"));
         let options = [(View::Cloth, "Cloth"), (View::Structure, "Structure")];
         ui.allocate_ui_with_layout(
             Vec2::new(170.0, 34.0),
@@ -152,7 +154,13 @@ impl App {
     }
 
     fn gallery_families(&mut self, ui: &mut egui::Ui) {
-        let all = structures::all();
+        self.gallery_limits(ui);
+        ui.add_space(8.0);
+        let limits = self.gallery.limits;
+        let all: Vec<_> = structures::all()
+            .iter()
+            .filter(|s| limits.allow(s))
+            .collect();
         ScrollArea::vertical()
             .id_salt("families")
             .auto_shrink(false)
@@ -194,12 +202,53 @@ impl App {
             });
     }
 
+    /// What the loom can do: four choices, each "Any" until set.
+    fn gallery_limits(&mut self, ui: &mut egui::Ui) {
+        let l = &mut self.gallery.limits;
+        let shafts = [2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32];
+        let treadles = [2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32];
+        let floats = [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16];
+        egui::Grid::new("limits")
+            .num_columns(2)
+            .spacing([8.0, 6.0])
+            .show(ui, |ui| {
+                for (label, value, choices) in [
+                    ("Shafts, at least", &mut l.min_shafts, &shafts[..]),
+                    ("Shafts, at most", &mut l.max_shafts, &shafts[..]),
+                    ("Treadles, at most", &mut l.max_treadles, &treadles[..]),
+                    ("Longest float, at most", &mut l.max_float, &floats[..]),
+                ] {
+                    ui.label(label);
+                    let shown = value.map_or("Any".to_owned(), |n| n.to_string());
+                    let combo = egui::ComboBox::from_id_salt(label)
+                        .selected_text(shown)
+                        .width(56.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(value, None, "Any");
+                            for n in choices {
+                                ui.selectable_value(value, Some(*n), n.to_string());
+                            }
+                        });
+                    combo.response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::ComboBox, true, label)
+                    });
+                    ui.end_row();
+                }
+            });
+        if *l != Limits::default() && ui.small_button("Any loom").clicked() {
+            *l = Limits::default();
+        }
+    }
+
     fn gallery_cards(&mut self, ui: &mut egui::Ui) {
         let list = self.gallery.matches();
         if let Some(f) = self.gallery.family {
             ui.horizontal(|ui| {
                 ui.weak(f.about());
-                if f == Family::Huck && ui.button("Draw your own huck lace").clicked() {
+                if crate::app::HUCK_DESIGNER
+                    && f == Family::Huck
+                    && ui.button("Draw your own huck lace").clicked()
+                {
                     self.visit(Place::Huck);
                 }
             });
@@ -211,7 +260,7 @@ impl App {
                 if ui.button("Clear search and filters").clicked() {
                     self.gallery.query.clear();
                     self.gallery.family = None;
-                    self.gallery.shafts = None;
+                    self.gallery.limits = Limits::default();
                 }
             });
             return;

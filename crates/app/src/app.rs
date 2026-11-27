@@ -14,6 +14,8 @@ use weftover_core::render::{self, View};
 use weftover_core::structures::Structure;
 use weftover_core::{Axis, Document, Draft, Thread, ops, wif};
 
+/// The huck lace designer is set aside for now; its code stays.
+pub const HUCK_DESIGNER: bool = false;
 const PNG_CELL: usize = 8;
 const MAX_PNG_SIDE: usize = 16_000;
 const TOAST: Duration = Duration::from_secs(5);
@@ -491,7 +493,8 @@ impl App {
             Cmd::ZoomIn => self.zoom(1.25),
             Cmd::ZoomOut => self.zoom(0.8),
             Cmd::Weaves => self.visit(Place::Library),
-            Cmd::Huck => self.visit(Place::Huck),
+            Cmd::Huck if HUCK_DESIGNER => self.visit(Place::Huck),
+            Cmd::Huck => {}
             Cmd::Cloth3d => self.open_cloth(),
             Cmd::Shortcuts => self.dialog = Some(Dialog::Shortcuts),
             Cmd::Theme => {

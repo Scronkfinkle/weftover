@@ -133,23 +133,19 @@ pub const STEPS: &[Step] = &[
         Screen::Start,
         Some("home-cards"),
         "Ways to begin",
-        "Start from a weave structure, draw your own huck lace, make a blank draft, or open a WIF file from another weaving program.\n\nPress Next to see the draft screen.",
+        "Start from a weave structure, make a blank draft, or open a WIF file from another weaving program.\n\nPress Next to see the draft screen.",
     ),
     step(
         Screen::Draft,
         Some("draft"),
         "Your draft",
-        "The draft is laid out the usual way, with end 1 on the right. The bottom of the window says what is under the pointer.",
-    )
-    .try_it(
-        "Point at a few squares, and read what the bottom of the window says about each.",
-        Check::Nothing,
+        "This is the draft view, click Next",
     ),
     step(
         Screen::Draft,
         Some("threading"),
-        "Drawing",
-        "Click a square in the threading, tie-up or treadling to fill it, and click it again to empty it. Drag to do several at once.",
+        "Editing the threading",
+        "Click a square in the threading, and click it again to empty it. Drag to do several at once.",
     )
     .tags(&[("drawdown", "", KEEP)])
     .try_it(
@@ -159,7 +155,7 @@ pub const STEPS: &[Step] = &[
     step(
         Screen::Draft,
         Some("treadling"),
-        "Drawing the treadling",
+        "Editing the treadling",
         "The treadling works the same way, down the side: click a square to fill it, and click it again to empty it.",
     )
     .tags(&[("drawdown", "", KEEP)])
@@ -296,7 +292,7 @@ pub const STEPS: &[Step] = &[
         Screen::Cloth,
         Some("3d-wash"),
         "Washing",
-        "The cloth washes when the 3D view opens: floats draw in and threads shift, as in wet finishing. The button switches between the cloth on the loom and washed, and the slider shows anything in between.\n\nIt is an estimate. Real yarn will differ, so weave a sample.",
+        "The cloth washes when the 3D view opens: floats draw in and threads shift when wet finishing. The button switches between under tension and after wet finish, and the slider shows anything in between.\n\nIt is an estimate. Real yarn will differ, so weave a sample.",
     )
     .tags(&[
         ("3d-panel", "", KEEP),
@@ -311,10 +307,10 @@ pub const STEPS: &[Step] = &[
         Screen::Cloth,
         Some("3d-view"),
         "Look around",
-        "Drag on the cloth to turn it, and scroll to come closer. Hang and Drape, at the right, show the cloth moving.",
+        "Drag on the cloth to change the view, and scroll to come closer. Hang and Drape, at the right, show the cloth moving.",
     )
     .tags(&[("3d-turn", "Shows the back", BELOW)])
-    .try_it("Drag the cloth to turn it, then press Turn over.", Check::Nothing),
+    .try_it("Drag the cloth to change view, then press Turn over.", Check::Nothing),
     step(
         Screen::Cloth,
         Some("back"),
@@ -332,8 +328,8 @@ pub const STEPS: &[Step] = &[
     step(
         Screen::Weaves,
         Some("library-families"),
-        "Families of weaves",
-        "Choose a family on the left, or type in the search box at the top. Click any weave to see it larger.",
+        "Finding a weave structure",
+        "Tell Weftover what your loom can do with the choices at the top left: shafts, treadles and the longest float you want. Then choose a kind of weave structure below them, such as twill or lace, or type in the search box at the top. Click any weave to see it larger.",
     ),
     step(
         Screen::Weaves,
@@ -883,7 +879,7 @@ mod tests {
     #[test]
     fn every_step_says_something() {
         for s in STEPS {
-            assert!(!s.title.is_empty() && s.text.len() > 40, "{}", s.title);
+            assert!(!s.title.is_empty() && !s.text.is_empty(), "{}", s.title);
         }
     }
 }

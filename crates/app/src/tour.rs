@@ -843,8 +843,19 @@ fn place_card(screen: Rect, target: Option<Rect>, clear: &[Rect], size: Vec2) ->
             let o = card.intersect(*r);
             if o.is_positive() { o.area() } else { 0.0 }
         };
+        // Far from what it points at, the arrow cannot reach the card, so
+        // each step away counts as covering a strip a quarter of its height.
+        let dx = (t.left() - card.right())
+            .max(card.left() - t.right())
+            .max(0.0);
+        let dy = (t.top() - card.bottom())
+            .max(card.top() - t.bottom())
+            .max(0.0);
+        let away = dx.hypot(dy) * size.y / 4.0;
+        // Hiding all of something small is as bad as hiding a card's worth.
+        let named = |r: &Rect| hidden(r) + hidden(r) / r.area().max(1.0) * size.x * size.y;
         // Hiding what it points at is far worse than anything else.
-        hidden(&t) * 100.0 + clear.iter().map(hidden).sum::<f32>()
+        hidden(&t) * 100.0 + clear.iter().map(named).sum::<f32>() + away
     };
     // The first of the least covering, so the usual places come first.
     let mut best = options[0];
@@ -885,6 +896,27 @@ mod tests {
         let panel = Rect::from_min_max(Pos2::new(1080.0, 52.0), Pos2::new(1360.0, 900.0));
         let card = Rect::from_min_size(place_card(screen, Some(button), &[panel], size), size);
         assert!(!card.intersects(panel), "{card:?}");
+    }
+
+    #[test]
+    fn the_card_stays_near_enough_for_the_arrow() {
+        // The 3D screen on a large monitor: the map at the top of the panel
+        // at the right, with the panel and the whole view kept clear too.
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(2560.0, 1440.0));
+        let size = Vec2::new(440.0, 390.0);
+        let map = Rect::from_min_max(Pos2::new(2295.0, 101.0), Pos2::new(2546.0, 380.0));
+        let panel = Rect::from_min_max(Pos2::new(2280.0, 53.0), Pos2::new(2560.0, 1440.0));
+        let view = Rect::from_min_max(Pos2::new(0.0, 53.0), Pos2::new(2280.0, 1440.0));
+        let clear = [panel, view, view.shrink2(view.size() * 0.2)];
+        let card = Rect::from_min_size(place_card(screen, Some(map), &clear, size), size);
+        assert!(!card.intersects(map), "{card:?}");
+        let gap = (map.left() - card.right())
+            .max(card.left() - map.right())
+            .max(0.0)
+            + (map.top() - card.bottom())
+                .max(card.top() - map.bottom())
+                .max(0.0);
+        assert!(gap < 2.0 * ARROW_ROOM, "{card:?} is {gap} from the map");
     }
 
     #[test]

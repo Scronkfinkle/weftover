@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # fmt, clippy and tests, with the toolchain from the flake's dev shell.
+  cargo:
+    name: fmt, clippy, test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+      - name: Format
+        run: nix develop -c cargo fmt --all --check
+      - name: Clippy
+        run: nix develop -c cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Clippy (public feature)
+        run: nix develop -c cargo clippy --workspace --all-targets --locked --features weftover/public -- -D warnings
+      - name: Test
+        run: nix develop -c cargo test --workspace --locked
+
+  # The Nix package (as `nix run` ships it) on each platform the flake supports.
+  nix:
+    name: nix flake check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+      - run: nix flake check -L
+
+  # The static site from deploy/README.md.
+  web:
+    name: nix build .#web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+      - run: nix build .#web -L -o result-web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: weftover-web
+          path: result-web/
+          retention-days: 14

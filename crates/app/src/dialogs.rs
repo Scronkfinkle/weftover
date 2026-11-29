@@ -43,6 +43,7 @@ pub enum Dialog {
     Unsaved(Leave),
     Discard(crate::store::Found),
     Shortcuts,
+    Feedback,
     Message(String, Vec<String>),
 }
 
@@ -154,6 +155,22 @@ impl App {
                         ui.heading("Mouse and keys");
                         ui.add_space(6.0);
                         shortcuts(ui);
+                        buttons(ui, |ui| close |= primary(ui, "Close").clicked() || enter);
+                    }
+                    Dialog::Feedback => {
+                        ui.heading("Feedback");
+                        ui.add_space(6.0);
+                        ui.label("Something not working, or an idea?");
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.label("Write to ");
+                            let mail = ui
+                                .add(egui::Link::new(crate::home::FEEDBACK))
+                                .on_hover_text("Opens your mail program");
+                            if mail.clicked() {
+                                crate::home::send_feedback(ui.ctx());
+                            }
+                        });
                         buttons(ui, |ui| close |= primary(ui, "Close").clicked() || enter);
                     }
                     Dialog::Message(text, notes) => {

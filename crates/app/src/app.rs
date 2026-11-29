@@ -57,6 +57,7 @@ pub enum Cmd {
     Huck,
     Tour,
     WarpPlan,
+    Feedback,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -502,6 +503,7 @@ impl App {
             Cmd::Huck => {}
             Cmd::Cloth3d => self.open_cloth(),
             Cmd::Shortcuts => self.dialog = Some(Dialog::Shortcuts),
+            Cmd::Feedback => self.dialog = Some(Dialog::Feedback),
             Cmd::Theme => {
                 self.settings.dark = !self.settings.dark;
                 self.apply_theme(ctx);

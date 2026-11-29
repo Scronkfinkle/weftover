@@ -7,6 +7,20 @@ use eframe::egui::{self, Color32, Frame, Sense, Stroke, Vec2};
 use weftover_core::render::{self, View};
 use weftover_core::structures;
 
+pub const FEEDBACK: &str = "hello@weftover.com";
+pub const SOURCE: &str = "https://github.com/Scronkfinkle/weftover";
+
+pub fn send_feedback(ctx: &egui::Context) {
+    // A mail link opens the mail program; the page stays where it is.
+    ctx.open_url(egui::OpenUrl::same_tab(format!(
+        "mailto:{FEEDBACK}?subject=Weftover%20feedback"
+    )));
+}
+
+pub fn open_source(ctx: &egui::Context) {
+    ctx.open_url(egui::OpenUrl::new_tab(SOURCE));
+}
+
 enum Choice {
     Run(Cmd),
     Open(std::path::PathBuf),
@@ -33,7 +47,10 @@ impl App {
                             ui.add_space(side);
                             ui.vertical(|ui| {
                                 ui.set_width(width);
-                                ui.add_space((ui.ctx().content_rect().height() * 0.14).max(24.0));
+                                let gap = (ui.ctx().content_rect().height() * 0.14).max(24.0);
+                                ui.add_space(gap - 32.0);
+                                links(ui, &mut choice);
+                                ui.add_space(8.0);
                                 self.banner(ui);
                                 ui.add_space(14.0);
                                 ui.label(strong("Weftover").size(34.0));
@@ -44,6 +61,8 @@ impl App {
                                 );
                                 ui.add_space(18.0);
                                 self.home_choices(ui, &mut choice);
+                                ui.add_space(28.0);
+                                feedback_note(ui);
                                 ui.add_space(40.0);
                             });
                         });
@@ -254,6 +273,40 @@ impl App {
             });
         }
     }
+}
+
+/// Where the program lives, and how to reach us, above the banner.
+fn links(ui: &mut egui::Ui, choice: &mut Option<Choice>) {
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), 24.0),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 18.0;
+            let source = ui
+                .add(egui::Link::new("GitHub"))
+                .on_hover_text("Weftover's source code, and a place to report problems");
+            if source.clicked() {
+                open_source(ui.ctx());
+            }
+            if ui.add(egui::Link::new("Send feedback")).clicked() {
+                *choice = Some(Choice::Run(Cmd::Feedback));
+            }
+        },
+    );
+}
+
+/// The address written out, for anyone whose computer has no mail program set up.
+fn feedback_note(ui: &mut egui::Ui) {
+    let p = palette(ui);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let say = |t: &str| egui::RichText::new(t).color(p.weak);
+        ui.label(say("Ideas, questions, or something not working? Write to "));
+        if ui.add(egui::Link::new(FEEDBACK)).clicked() {
+            send_feedback(ui.ctx());
+        }
+        ui.label(say("."));
+    });
 }
 
 fn card(ui: &mut egui::Ui, title: &str, about: &str) -> egui::Response {

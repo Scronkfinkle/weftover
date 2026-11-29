@@ -19,6 +19,7 @@ pub enum Icon {
     Home,
     Cube,
     Save,
+    Mail,
 }
 
 pub fn paint(painter: &Painter, rect: Rect, icon: Icon, stroke: Stroke) {
@@ -108,6 +109,16 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, stroke: Stroke) {
             ]);
             line(&[(0.06, 0.26), (0.5, 0.5), (0.94, 0.26)]);
             line(&[(0.5, 0.5), (0.5, 0.98)]);
+        }
+        Icon::Mail => {
+            line(&[
+                (0.02, 0.18),
+                (0.98, 0.18),
+                (0.98, 0.84),
+                (0.02, 0.84),
+                (0.02, 0.18),
+            ]);
+            line(&[(0.02, 0.18), (0.5, 0.56), (0.98, 0.18)]);
         }
         Icon::Target => {
             painter.circle_stroke(at(0.5, 0.5), rect.width() * 0.33, stroke);

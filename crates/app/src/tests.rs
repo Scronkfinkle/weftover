@@ -770,3 +770,56 @@ fn the_warp_worksheet_follows_the_numbers() {
     h.run();
     assert!(h.state().places.is_empty());
 }
+
+/// The URL the last frame asked to open, if any.
+fn opened(h: &Harness<'_, App>) -> Option<String> {
+    h.output()
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            egui::OutputCommand::OpenUrl(o) => Some(o.url.clone()),
+            _ => None,
+        })
+}
+
+#[test]
+fn start_screen_links_to_feedback_and_source() {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 860.0))
+        .build_eframe(|cc| {
+            crate::theme::install(&cc.egui_ctx);
+            App::new(None, None)
+        });
+    h.run();
+    h.get_by_label("Send feedback").click();
+    h.run();
+    assert!(matches!(h.state().dialog, Some(Dialog::Feedback)));
+    h.get_by_label("Close").click();
+    h.run();
+    assert!(h.state().dialog.is_none());
+    h.get_by_label("GitHub").click();
+    h.step();
+    assert_eq!(opened(&h).as_deref(), Some(crate::home::SOURCE));
+    // The address is also written out, and is itself a mail link.
+    h.get_by_label(crate::home::FEEDBACK).click();
+    h.step();
+    let mail = opened(&h).unwrap();
+    assert!(mail.starts_with("mailto:hello@weftover.com"), "{mail}");
+}
+
+#[test]
+fn editor_feedback_button_shows_the_address_as_a_mail_link() {
+    let mut h = harness();
+    h.get_by_label("Feedback").click();
+    h.run();
+    assert!(matches!(h.state().dialog, Some(Dialog::Feedback)));
+    assert_eq!(opened(&h), None, "the button alone sends nothing");
+    h.get_by_label(crate::home::FEEDBACK).click();
+    h.step();
+    let mail = opened(&h).unwrap();
+    assert!(mail.starts_with("mailto:hello@weftover.com"), "{mail}");
+    h.get_by_label("Close").click();
+    h.run();
+    assert!(h.state().dialog.is_none());
+}

@@ -86,6 +86,14 @@ impl App {
             });
             crate::tour::spot(ui.ctx(), "menus", r.response.rect);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let hint = format!(
+                    "Something not working, or an idea? Write to {}",
+                    crate::home::FEEDBACK
+                );
+                if tool_button(ui, Icon::Mail, "Feedback", &hint, false, true).clicked() {
+                    chosen = Some(Cmd::Feedback);
+                }
+                ui.separator();
                 let r = tool_button(
                     ui,
                     Icon::Cube,
@@ -283,6 +291,13 @@ impl App {
                 }
                 if item(ui, true, "Mouse and keys", "") {
                     *chosen = Some(Cmd::Shortcuts);
+                }
+                ui.separator();
+                if item(ui, true, "Send feedback…", "") {
+                    *chosen = Some(Cmd::Feedback);
+                }
+                if item(ui, true, "Weftover on GitHub", "") {
+                    crate::home::open_source(ui.ctx());
                 }
             });
         });
